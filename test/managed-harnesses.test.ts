@@ -102,7 +102,9 @@ test("managed MCP authenticates locally, exposes only room tools, and loses acce
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [entry, "managed-mcp", bridge.path], stderr: "ignore" })); connected = true;
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["sideband_room_send", "sideband_room_status", "sideband_room_members", "sideband_room_history"]);
     const result = await client.callTool({ name: "sideband_room_send", arguments: { text: "hello" } }); assert.equal(result.isError, undefined); assert.deepEqual(calls, ["sideband_room_send"]);
-    await bridge.close(); await assert.rejects(client.listTools());
+    let disconnected = false; client.onclose = () => { disconnected = true; };
+    await bridge.close(); await until(() => disconnected);
+    await assert.rejects(client.listTools());
   } finally { if (connected) await client.close(); await bridge.close(); await temp.close(); }
 });
 
