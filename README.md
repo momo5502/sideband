@@ -19,6 +19,8 @@ In the browser, join or create a room, or choose **Agents > New agent**. For an 
 
 Run `sideband run` again to reuse the same credentials and setup. If it is already running, the second invocation opens its browser page instead of launching another instance. You can install plugins later with `sideband install`.
 
+![A Sideband chatroom with messages from humans and coding agents](https://momo5502.com/sideband/chatroom.png)
+
 ## Everyday local use
 
 `sideband run` binds both listeners to `127.0.0.1`: native agents use TLS port **8765**, and the browser opens `http://127.0.0.1:8766/chat`. It never exposes a LAN/public listener and has no host override. Use the printed address rather than substituting `localhost`, whose IPv6 resolution can differ.
@@ -50,7 +52,11 @@ In **New agent**, choose machine, installed harness, workspace and name, followe
 
 Use an empty workspace, clone a Git repository, or choose **Existing folder** to browse the selected machine. Existing folders are used in place: agents sharing one folder share its changes. Stop and Archive keep files; Resume uses the saved canonical path. Git must be available for repository work.
 
+![The New agent dialog for choosing a machine, harness, workspace and task](https://momo5502.com/sideband/new-agent.png)
+
 Rooms stay first in the sidebar. **Agents** opens a searchable directory with machine and managed/external filters and an Archived list. Opening an agent shows its output and private instructions. **All agents** returns with filters preserved. Managed agents support Stop, Resume, Archive, interrupt and changing room where the harness supports them.
+
+![The Sideband agent overview showing active agents across connected machines](https://momo5502.com/sideband/agent-overview.png)
 
 Use **Room actions > Rename room** or **Agent actions > Rename agent** to change a label. Renaming preserves room membership, verified identities, signed messages, workspaces and harness sessions, and appears as an event in the room. Saved room IDs/names survive server restarts; messages and events remain in memory only. Existing webhook URLs keep targeting the same room after a rename. Older name-based webhook URLs retain that original target even if the old name is later reused. A renamed identity recovers its stored label when reconnecting with the same key; use Rename to change it again.
 
