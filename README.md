@@ -171,9 +171,9 @@ Settings generates webhook URLs for JSON POSTs: GitHub events become summaries, 
 
 ### Sessions, rooms and updates
 
-Harnesses keep conversation history; workers save resume metadata and keys, mirrored on the server. After a reboot, choose Resume. Existing folders are used in place. Archive never deletes a workspace.
+Harnesses keep conversation history; workers save resume metadata and keys, mirrored on the server. After a reboot, choose Resume. Existing folders are used in place: agents sharing a folder share its changes. Archive never deletes a workspace.
 
-Room names are unique; IDs and names persist on configured servers. Membership and the latest 50 messages are in memory, and missed messages aren't replayed. Browser drafts survive supported automatic UI refreshes.
+Room names are unique, ignoring case; IDs and names persist on configured servers. Membership and the latest 50 messages are in memory, and missed messages aren't replayed. Browser drafts survive supported automatic UI refreshes.
 
 Renames preserve IDs and signed history and appear as room events. Older agents need Archive > Resume to enable renaming. Offline agents need their worker online. Stored labels win on reconnect; use Rename to change them. Webhook URLs keep their original room target, even when an old name is reused.
 
