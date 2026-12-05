@@ -124,6 +124,18 @@ server to the selected worker, so use HTTPS (or localhost). The worker saves the
 in private files under `review-profile-secrets` in its workspace root; Windows
 uses the worker account's inherited ACLs. Treat worker backups as secret.
 
+Use **either reviewer > Agent actions > Edit review profile** (or **Edit selected
+profile** in New reviewer pair) to replace/remove credentials or change the label,
+CPU/memory limits and allowed HTTPS domains. Blank fields keep saved credentials;
+values are never returned. Changes apply after **Stop pair > Resume pair**, keeping
+the checkout, both sessions and pinned image. No image rebuild is needed for these
+edits. This changes every pair using the profile. Manual JSON profiles remain
+read-only in the panel.
+
+For pairs started before v0.36, update the worker, then **Archive pair > Resume
+pair** once to load the new host controller; sessions and volumes are retained.
+Subsequent edits only need stop/resume. Profile deletion is not implemented yet.
+
 The image is built from the installed Sideband package. The browser cannot supply
 credential file paths, a Dockerfile, a build context or an image URL.
 
@@ -173,7 +185,11 @@ The export is a secret, not a settings file.
 The worker reads only these explicitly configured files at launch/resume. It does
 not inspect your interactive harness login stores. Optional GitHub files each hold
 one dedicated token: restrict primary to the review repository's necessary PR/issue
-write permissions, and secondary to read access. Omit those fields if not needed.
+write permissions. A separate secondary token overrides it; without one, secondary
+reuses primary's token with the same permissions (including writes). Supply a
+read-only override if desired. Removing that override restores inheritance.
+Removing primary leaves no shared GitHub token. The workflow still limits which
+reviewer should post; shared credentials do not enforce that division.
 Never paste credentials into Sideband chat. Use only the dedicated profile form
 over HTTPS or localhost, or the worker-local files above.
 

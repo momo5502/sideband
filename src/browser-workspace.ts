@@ -427,6 +427,7 @@ export class BrowserWorkspace {
   reviewerBuild(machineId:string,action:"status"|"start"|"cancel",profile:string){return this.requireClient().request<import("./reviewer-build.js").ReviewBuild>("control.review_build",{machineId,action,profile});}
   reviewerModels(machineId:string,profile:string){return this.requireClient().request<import("./orchestration-protocol.js").ModelCatalog>("control.review_models",{machineId,profile});}
   async createReviewProfile(machineId:string,profile:import("./review-profile.js").ReviewProfileInput){const result=await this.requireClient().request<import("./orchestration-protocol.js").DockerReviewProfile>("control.review_profile",{machineId,profile});await this.refreshControl();return result;}
+  async reviewProfileSettings(machineId:string,profileId:string,patch?:import("./review-profile.js").ReviewProfilePatch,version?:number){const result=await this.requireClient().request<import("./review-profile.js").ReviewProfileSettings>("control.review_profile_settings",{machineId,profileId,...(patch!==undefined?{patch,version}:{})});if(patch!==undefined)await this.refreshControl();return result;}
   async action(id: string, action: string, params: Record<string, unknown> = {}) {
     const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
     await this.refreshControl();

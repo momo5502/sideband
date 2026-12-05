@@ -14,6 +14,7 @@ if(args[0]==="auth"&&args[1]==="import"){
 }
 if(args.includes("--version")){console.log("fixture 1");process.exit(0);}
 const sessions=harness==="claude"?dirname(JSON.parse(option("--mcp-config")).mcpServers.sideband_managed.args.at(-1)):option("--session-dir");await mkdir(sessions,{recursive:true});
+await writeFile(`/tmp/fixture-github-${harness}`,String(process.env.GH_TOKEN==="fake-edited-github-token"));
 const history=join(sessions,"fixture-history");
 let session=option("--resume")??option("--session-id")??history;
 if(harness==="claude"){

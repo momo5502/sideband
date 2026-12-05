@@ -4,7 +4,8 @@ import {mkdtemp,readFile,rm,stat,symlink,mkdir,realpath} from "node:fs/promises"
 import {tmpdir} from "node:os";
 import {join,relative,isAbsolute} from "node:path";
 import {Registry} from "../src/persistence.js";
-import {createReviewProfile,reviewProfileInput,storedReviewProfiles,profileTransportSafe} from "../src/review-profile.js";
+import {createReviewProfile,reviewProfileInput,storedReviewProfiles,profileTransportSafe,editReviewProfile,reviewProfileSettings,reviewProfilePatch,parseReviewProfileSettings} from "../src/review-profile.js";
+import {reviewSecrets} from "../src/docker-profiles.js";
 
 const input={label:"Synthetic reviewers",claudeToken:"fake-claude-test-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"fake-access",refresh:"fake-refresh",expires:1}}]}),primaryGithubToken:"fake-github-write"};
 test("credential transfer requires TLS or an actual loopback peer",()=>{
@@ -37,5 +38,22 @@ test("profile storage refuses a linked secret directory",async()=>{
  try{
   await symlink(outside,join(root,"review-profile-secrets"),process.platform==="win32"?"junction":"dir");
   await assert.rejects(createReviewProfile(root,registry,input,"sideband-reviewer:test",[]),/Could not save/);assert.equal(storedReviewProfiles(registry).length,0);
+ }finally{await registry.close();assert.ok(root.startsWith(join(tmpdir(),"sideband-web-profile-")));await rm(root,{recursive:true,force:true});}
+});
+
+test("write-only editing replaces, adds and removes credentials with version fencing",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"sideband-web-profile-")),registry=await Registry.open(join(root,"profiles.sqlite"),"worker");
+ try{
+  const original=await createReviewProfile(root,registry,input,"sideband-reviewer:test",[]),before=await reviewProfileSettings(registry,original);
+  assert.equal(before.secrets.primaryGithubToken,true);assert.equal(before.secrets.secondaryGithubToken,false);
+  const edited=await editReviewProfile(root,registry,original.id,{primaryGithubToken:"fake-rotated-token",secondaryGithubToken:"fake-read-only",label:"Changed",memoryMiB:4096,cpus:2,domains:["github.com","api.github.com"]},1);
+  assert.equal(edited.claudeTokenFile,original.claudeTokenFile);assert.equal(edited.image,original.image);assert.equal(edited.memoryMiB,4096);assert.equal((await reviewSecrets(edited,"primary")).githubToken,"fake-rotated-token");assert.equal((await reviewSecrets(edited,"secondary")).githubToken,"fake-read-only");
+  const status=await reviewProfileSettings(registry,edited);assert.equal(status.version,2);assert.equal(status.secrets.secondaryGithubToken,true);assert.deepEqual(parseReviewProfileSettings(status),status);assert.ok(!JSON.stringify(status).includes("fake-"));
+  await assert.rejects(editReviewProfile(root,registry,original.id,{primaryGithubToken:"stale-overwrite"},1),/changed/);assert.equal((await reviewSecrets(edited,"primary")).githubToken,"fake-rotated-token");
+  const removed=await editReviewProfile(root,registry,original.id,{secondaryGithubToken:null},2);assert.equal((await reviewSecrets(removed,"secondary")).githubToken,"fake-rotated-token");assert.equal((await reviewProfileSettings(registry,removed)).secrets.secondaryGithubToken,false);
+  const cleared=await editReviewProfile(root,registry,original.id,{primaryGithubToken:null,claudeToken:null,ompAuth:null},3);assert.deepEqual((await reviewProfileSettings(registry,cleared)).secrets,{primaryGithubToken:false,secondaryGithubToken:false,claudeToken:false,ompAuth:false});await assert.rejects(reviewSecrets(cleared,"primary"),/setup-token/);await assert.rejects(reviewSecrets(cleared,"secondary"),/JSON/);
+  const restored=await editReviewProfile(root,registry,original.id,{claudeToken:input.claudeToken,ompAuth:input.ompAuth},4);assert.equal((await reviewSecrets(restored,"primary")).githubToken,undefined);assert.equal((await reviewSecrets(restored,"secondary")).githubToken,undefined);
+  for(const patch of [{primaryGithubTokenFile:"/other"},{image:"other"},{claudeToken:"two tokens"},{ompAuth:"invalid-json"},{domains:["localhost"]},{label:null}])assert.throws(()=>reviewProfilePatch(patch));
+  assert.throws(()=>parseReviewProfileSettings({...status,claudeToken:"must-not-return"}));
  }finally{await registry.close();assert.ok(root.startsWith(join(tmpdir(),"sideband-web-profile-")));await rm(root,{recursive:true,force:true});}
 });

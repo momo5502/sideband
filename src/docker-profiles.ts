@@ -41,7 +41,9 @@ export async function loadDockerProfiles(path=dockerProfilesFile()):Promise<Loca
 export type ReviewSecrets={claudeToken?:string;ompAuth?:string;githubToken?:string};
 export async function reviewSecrets(profile:LocalDockerProfile,role:"primary"|"secondary"):Promise<ReviewSecrets>{
   const tokenFile=role==="primary"?profile.primaryGithubTokenFile:profile.secondaryGithubTokenFile;
-  const githubToken=tokenFile?(await boundedFile(tokenFile,16384)).trim():undefined;
+  let githubToken=tokenFile?(await boundedFile(tokenFile,16384)).trim():undefined;
+  if(role==="secondary"&&!githubToken&&profile.primaryGithubTokenFile)githubToken=(await boundedFile(profile.primaryGithubTokenFile,16384)).trim();
+  githubToken||=undefined;
   if(githubToken&&/\s/.test(githubToken))throw new Error("The GitHub token file must contain one token.");
   if(role==="primary"){
     const claudeToken=(await boundedFile(profile.claudeTokenFile,16384)).trim();

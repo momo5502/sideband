@@ -41,7 +41,11 @@ export async function runDockerReviewRunner():Promise<void>{
       const task=action.then(async()=>{
         acting=true;
         try{
-        if(method==="resume")await buildGuard();
+        if(method==="resume"){
+          await buildGuard();
+          const current=store.registry.get<unknown>("docker-profile",profile.id);
+          if(current)Object.assign(profile,dockerProfile(current));
+        }
         if(method!=="resume"){cancel();await session!.stop();}
         const results=await Promise.allSettled(runners.map(runner=>runner.localAction(method==="dispose"?"archive":method)));
         const failed=results.find(result=>result.status==="rejected");if(failed?.status==="rejected")throw failed.reason;

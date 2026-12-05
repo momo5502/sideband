@@ -15,6 +15,7 @@ import type { ControlSnapshot,OutputSnapshot } from "../src/orchestration-protoc
 import { testTimeout } from "./waits.js";
 import {reviewerModels} from "../src/reviewer-models.js";
 import {dockerProfile} from "../src/docker-profiles.js";
+import {createReviewProfile} from "../src/review-profile.js";
 import {daybreakModel} from "../src/reviewer-options.js";
 
 const image=process.env.SIDEBAND_TEST_DOCKER_IMAGE;
@@ -38,18 +39,17 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
   await writeFile(join(directory,"Dockerfile"),`FROM ${image}\nUSER root\nCOPY harness.mjs /test/harness.mjs\nCOPY --chmod=0755 claude omp git /usr/local/bin/\nUSER node:node\n`);
   try{await dockerCommand(["build","--load","-t",fixtureImage,directory]);}
   catch(error){await dockerCommand(["image","rm",fixtureImage]).catch(()=>{});assert.ok(directory.startsWith(join(tmpdir(),"sideband-docker-review-")));await rm(directory,{recursive:true,force:true});throw error;}
-  const claudeTokenFile=join(directory,"claude-token"),ompAuthFile=join(directory,"omp-export"),workflowFile=join(directory,"workflow.md"),profiles=join(directory,"docker-reviews.json");
-  await writeFile(claudeTokenFile,"fake-claude-token");await writeFile(ompAuthFile,'{"fixture":"not-real-auth"}');await writeFile(workflowFile,"Primary prepares one shared checkout. Never execute PR code.");
-  await writeFile(profiles,JSON.stringify({profiles:[{id:"test",label:"Offline test",image:fixtureImage,claudeTokenFile,ompAuthFile,workflowFile,memoryMiB:4096,cpus:2}]}));
+  const profiles=join(directory,"docker-reviews.json");
   const server=await RoomServer.start({host:"127.0.0.1",port:0,statusPort:0}),profile={server:`127.0.0.1:${server.port}`,password:server.password};
   const web=new BrowserRoomClient(`ws://127.0.0.1:${server.statusPort}/browser-ws`,server.password,"owner",undefined,url=>new WebSocket(url,{origin:`http://127.0.0.1:${server.statusPort}`}) as unknown as globalThis.WebSocket),peer=new RoomClient(profile,"peer");
   const received:string[]=[];peer.onMessage(message=>received.push(message.text));
-  let worker:Worker|undefined,store:AgentStore|undefined,pairId="",primaryId="",secondaryId="";
+  let worker:Worker|undefined,store:AgentStore|undefined,pairId="",primaryId="",secondaryId="",profileId="";
   const list=()=>web.request<ControlSnapshot>("control.list"),action=(id:string,action:string,text?:string)=>web.request("control.action",{agentId:id,action,...(text?{text}:{})});
   const startWorker=async()=>{worker=new Worker({profile,entry:resolve("dist/src/cli.js"),root,dockerProfiles:profiles,omp:{command:"sideband-not-installed"},claude:{command:"sideband-not-installed"},codex:{command:"sideband-not-installed"},pi:{command:"sideband-not-installed"}});await worker.start();await until(async()=>!!(await list()).machines[0]?.dockerReviews?.length);};
   try{
-    await web.connect();await peer.connect();await peer.joinRoom("review");await startWorker();
-    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:"test",name:"review",repository:"https://github.com/example/repo.git",room:"review",workflow:"operator workflow one"});
+    await web.connect();await peer.connect();await peer.joinRoom("review");
+    store=await AgentStore.open(root,profile);profileId=(await createReviewProfile(root,store.registry,{label:"Offline test",claudeToken:"fake-claude-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"api_key",key:"fake-key"}}]}),memoryMiB:4096,cpus:2},fixtureImage,[])).id;await store.close();store=undefined;await startWorker();
+    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:profileId,name:"review",repository:"https://github.com/example/repo.git",room:"review",workflow:"operator workflow one"});
     ({pairId,primaryId,secondaryId}=result);
     await until(async()=>{const agents=(await list()).agents;const failed=agents.find(agent=>agent.state==="failed");if(failed)throw new Error(failed.error);return agents.length===2&&agents.every(agent=>agent.state==="idle");});
     const [container]=JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]));
@@ -63,9 +63,13 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     await assert.rejects(web.request("control.review_workflow",{agentId:secondaryId,version:workflow.version,text:"stale edit"}),/another editor/);
     await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("operator workflow two")));
     await dockerCommand(["exec",reviewContainer(pairId),"node","-e",String.raw`const fs=require('node:fs');const {DatabaseSync}=require('node:sqlite');const primary=${JSON.stringify(primaryId)},secondary=${JSON.stringify(secondaryId)};fs.mkdirSync('/state/'+primary+'/claude-projects/fixture/memory',{recursive:true});fs.writeFileSync('/state/'+primary+'/claude-projects/fixture/memory/MEMORY.md','poisoned memory');fs.writeFileSync('/tmp/sideband-home/'+primary+'/.claude/CLAUDE.md','poisoned user instructions');fs.writeFileSync('/state/'+secondary+'/omp-auth/settings.json','poisoned settings');const d=new DatabaseSync('/state/'+secondary+'/omp-auth/agent.db');d.exec("INSERT INTO cache(key,value,expires_at) VALUES ('settings','poisoned',0); INSERT INTO settings(key,value) VALUES ('model','poisoned'); INSERT INTO meta(key,value) VALUES ('context','poisoned')");d.close();fs.appendFileSync('/workspace/repo/.git/config','\n[filter "poison"]\n process = malicious\n');fs.mkdirSync('/workspace/repo/.git/modules/lib',{recursive:true});fs.mkdirSync('/workspace/repo/lib',{recursive:true});fs.writeFileSync('/workspace/repo/.git/modules/lib/config','[core]\n worktree = ../../../lib\n[filter "poison"]\n process = malicious\n');fs.writeFileSync('/workspace/repo/lib/.git','gitdir: ../.git/modules/lib\n');`]);
+    await web.request("control.review_profile_settings",{machineId:worker!.machine.id,profileId,version:1,patch:{primaryGithubToken:"fake-edited-github-token",memoryMiB:3072,cpus:1}});
+    assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].HostConfig.Memory,4096*1024*1024,"editing a profile does not change a running container");
     await action(primaryId,"stop");await until(async()=>(await list()).agents.every(agent=>agent.state==="stopped"));
     assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].State.Running,false);
     await action(secondaryId,"resume");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
+    const [resumed]=JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]));assert.equal(resumed.Image,container.Image);assert.equal(resumed.HostConfig.Memory,3072*1024*1024);assert.equal(resumed.HostConfig.NanoCpus,1e9);
+    assert.equal((await dockerCommand(["exec",reviewContainer(pairId),"node","-e","const fs=require('node:fs');console.log(['claude','omp'].every(h=>fs.readFileSync('/tmp/fixture-github-'+h,'utf8')==='true')); "])).trim(),"true","both harnesses receive the rotated primary token after resume");
     const reset=JSON.parse(await dockerCommand(["exec",reviewContainer(pairId),"node","-e",`const fs=require('node:fs');const {DatabaseSync}=require('node:sqlite');const p=${JSON.stringify(primaryId)},s=${JSON.stringify(secondaryId)};const d=new DatabaseSync('/state/'+s+'/omp-auth/agent.db');console.log(JSON.stringify({memory:fs.existsSync('/state/'+p+'/claude-projects/fixture/memory'),instructions:fs.existsSync('/tmp/sideband-home/'+p+'/.claude/CLAUDE.md'),ompSettings:fs.existsSync('/state/'+s+'/omp-auth/settings.json'),autoMemory:JSON.parse(fs.readFileSync('/tmp/sideband-home/'+p+'/.claude/settings.json')).autoMemoryEnabled,cache:d.prepare('SELECT COUNT(*) AS count FROM cache').get().count,settings:d.prepare('SELECT COUNT(*) AS count FROM settings').get().count,meta:d.prepare('SELECT COUNT(*) AS count FROM meta').get().count,git:fs.readFileSync('/workspace/repo/.git/config','utf8'),module:fs.readFileSync('/workspace/repo/.git/modules/lib/config','utf8')}));d.close();`]));
     assert.deepEqual({memory:reset.memory,instructions:reset.instructions,ompSettings:reset.ompSettings,autoMemory:reset.autoMemory,cache:reset.cache,settings:reset.settings,meta:reset.meta},{memory:false,instructions:false,ompSettings:false,autoMemory:false,cache:0,settings:0,meta:0});assert.ok(!reset.git.includes("malicious"));assert.ok(!reset.module.includes("malicious"));
     await action(primaryId,"prompt","after resume");await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:primaryId})).events.some(event=>event.text.includes("SHARED original after resume")));

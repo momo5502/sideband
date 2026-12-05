@@ -21,7 +21,7 @@ import { dockerCommand, inspectReviewImage } from "./docker-session.js";
 import { ReviewWorkflows, workflowText } from "./review-workflow.js";
 import { ReviewerBuild, reviewerPackage } from "./reviewer-build.js";
 import { reviewerModels } from "./reviewer-models.js";
-import { createReviewProfile, storedReviewProfiles } from "./review-profile.js";
+import { createReviewProfile, storedReviewProfiles, editReviewProfile, reviewProfileSettings } from "./review-profile.js";
 export class Worker {
     options;
     models;
@@ -34,6 +34,8 @@ export class Worker {
     dockerSupport = false;
     reviewSetup = false;
     reviewProfileSupport = false;
+    reviewProfileEdit = false;
+    profileEdits = Promise.resolve();
     reviewerBuild;
     reviewQuery;
     reviewCatalogs = new Map();
@@ -83,6 +85,7 @@ export class Worker {
             this.dockerSupport = false;
             this.reviewSetup = false;
             this.reviewProfileSupport = false;
+            this.reviewProfileEdit = false;
             const { dockerReviews: _reviews, ...baseMachine } = this.machine;
             let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
@@ -97,6 +100,7 @@ export class Worker {
                 this.dockerSupport = response.capabilities?.dockerReviews === true;
                 this.reviewSetup = response.capabilities?.reviewSetup === true;
                 this.reviewProfileSupport = response.capabilities?.reviewProfiles === true;
+                this.reviewProfileEdit = response.capabilities?.reviewProfileEdit === true;
             }
             catch (original) {
                 let error = original;
@@ -135,7 +139,7 @@ export class Worker {
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
             if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -406,6 +410,38 @@ export class Worker {
     }
     async command(command) {
         try {
+            if (command.method === "review_profile_settings") {
+                if (!this.reviewProfileEdit || !this.store)
+                    throw new Error("Update this worker and server for profile editing.");
+                const { profileId, patch, version } = command.params;
+                if (typeof profileId !== "string" || Object.keys(command.params).some(key => !["profileId", "patch", "version"].includes(key)))
+                    throw new Error("Invalid profile settings request.");
+                const task = this.profileEdits.then(async () => {
+                    let profile = this.dockerProfiles.get(profileId);
+                    if (!profile)
+                        throw new Error("Unknown review profile.");
+                    const manual = (await loadDockerProfiles(this.options.dockerProfiles ?? join(this.root, "docker-reviews.json"))).some(row => row.id === profileId);
+                    if (manual && patch !== undefined)
+                        throw new Error("Edit manual profiles in the worker's docker-reviews.json file.");
+                    if (patch !== undefined) {
+                        const image = profile.image;
+                        profile = await editReviewProfile(this.root, this.store.registry, profileId, patch, Number(version));
+                        this.dockerProfiles.set(profileId, { ...profile, image });
+                        this.reviewCatalogs.delete(profileId);
+                        const publicProfile = this.machine.dockerReviews?.find(row => row.id === profileId);
+                        if (publicProfile)
+                            publicProfile.label = profile.label;
+                    }
+                    const settings = await reviewProfileSettings(this.store.registry, profile);
+                    return { ...settings, editable: settings.editable && !manual };
+                });
+                this.profileEdits = task.then(() => { }, () => { });
+                const result = await task;
+                await this.client.request("control.reply", { id: command.id, result });
+                if (patch !== undefined)
+                    void this.client.request("control.features", { dockerReviews: this.reviewProfiles() }).catch(() => { });
+                return;
+            }
             if (command.method === "review_profile") {
                 if (!this.reviewProfileSupport || !this.store)
                     throw new Error("Update this worker and server for profile creation.");
@@ -710,6 +746,7 @@ export class Worker {
         await this.discovering;
         await Promise.allSettled([...this.recovering.values()]);
         await this.leaseTask;
+        await this.profileEdits;
         if (this.store) {
             const registry = this.store.registry;
             await registry.change(() => { if (registry.get("meta", "worker-lease")?.owner === this.owner)

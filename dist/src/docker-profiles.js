@@ -63,7 +63,10 @@ export async function loadDockerProfiles(path = dockerProfilesFile()) {
 }
 export async function reviewSecrets(profile, role) {
     const tokenFile = role === "primary" ? profile.primaryGithubTokenFile : profile.secondaryGithubTokenFile;
-    const githubToken = tokenFile ? (await boundedFile(tokenFile, 16384)).trim() : undefined;
+    let githubToken = tokenFile ? (await boundedFile(tokenFile, 16384)).trim() : undefined;
+    if (role === "secondary" && !githubToken && profile.primaryGithubTokenFile)
+        githubToken = (await boundedFile(profile.primaryGithubTokenFile, 16384)).trim();
+    githubToken ||= undefined;
     if (githubToken && /\s/.test(githubToken))
         throw new Error("The GitHub token file must contain one token.");
     if (role === "primary") {

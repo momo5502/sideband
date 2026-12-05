@@ -102,10 +102,17 @@ export class DockerReviewSession {
         if (existing) {
             const config = existing.HostConfig;
             const mountTargets = ["/workspace", "/state", "/analysis"];
-            if (existing.Config?.Labels?.["sideband.pair"] !== this.pairId || existing.Config?.Labels?.["sideband.machine"] !== this.machineId || existing.Image !== this.imageId || config?.NetworkMode !== "none" || config?.Privileged || !config?.ReadonlyRootfs || !config?.CapDrop?.includes("ALL") || config?.CapAdd?.length || !config?.SecurityOpt?.includes("no-new-privileges") || config.SecurityOpt.length !== 1 || existing.Config?.User !== "1000:1000" || config.PidMode || config.UTSMode || config.IpcMode !== "private" || config.Devices?.length || config.DeviceRequests?.length || config.Binds?.length || Object.keys(config.PortBindings ?? {}).length || config.Memory !== this.profile.memoryMiB * 1024 * 1024 || existing.Mounts?.length !== 3 || existing.Mounts?.some((mount) => mount.Type !== "volume" || mount.Driver !== "local" || !volumes.includes(mount.Name) || mount.Destination !== mountTargets[volumes.indexOf(mount.Name)]))
+            if (existing.Config?.Labels?.["sideband.pair"] !== this.pairId || existing.Config?.Labels?.["sideband.machine"] !== this.machineId || existing.Image !== this.imageId || config?.NetworkMode !== "none" || config?.Privileged || !config?.ReadonlyRootfs || !config?.CapDrop?.includes("ALL") || config?.CapAdd?.length || !config?.SecurityOpt?.includes("no-new-privileges") || config.SecurityOpt.length !== 1 || existing.Config?.User !== "1000:1000" || config.PidMode || config.UTSMode || config.IpcMode !== "private" || config.Devices?.length || config.DeviceRequests?.length || config.Binds?.length || Object.keys(config.PortBindings ?? {}).length || existing.Mounts?.length !== 3 || existing.Mounts?.some((mount) => mount.Type !== "volume" || mount.Driver !== "local" || !volumes.includes(mount.Name) || mount.Destination !== mountTargets[volumes.indexOf(mount.Name)]))
                 throw new Error("Existing review container does not match its saved isolation settings.");
             if (existing.State?.Running)
                 await this.backend.command(["stop", "--time", "30", name]);
+            // Enforce current operator limits only after validating identity, mounts and isolation.
+            if (config.Memory !== this.profile.memoryMiB * 1024 * 1024 || config.NanoCpus !== Math.round(this.profile.cpus * 1e9)) {
+                await this.backend.command(["update", "--memory", `${this.profile.memoryMiB}m`, "--memory-swap", `${this.profile.memoryMiB * 2}m`, "--cpus", String(this.profile.cpus), name]);
+                const [updated] = JSON.parse(await this.backend.command(["container", "inspect", name]));
+                if (updated?.HostConfig?.Memory !== this.profile.memoryMiB * 1024 * 1024 || updated.HostConfig.NanoCpus !== Math.round(this.profile.cpus * 1e9))
+                    throw new Error("Docker did not apply the review profile's resource limits.");
+            }
             return;
         }
         await this.backend.command(["create", "--interactive", "--name", name, "--label", `sideband.pair=${this.pairId}`, "--label", `sideband.machine=${this.machineId}`,

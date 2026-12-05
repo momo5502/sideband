@@ -49,8 +49,12 @@ export async function runDockerReviewRunner() {
             const task = action.then(async () => {
                 acting = true;
                 try {
-                    if (method === "resume")
+                    if (method === "resume") {
                         await buildGuard();
+                        const current = store.registry.get("docker-profile", profile.id);
+                        if (current)
+                            Object.assign(profile, dockerProfile(current));
+                    }
                     if (method !== "resume") {
                         cancel();
                         await session.stop();

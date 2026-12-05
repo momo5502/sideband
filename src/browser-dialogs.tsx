@@ -9,7 +9,7 @@ import type { Room } from "./room-protocol.js";
 import type { ManagedAgent, LaunchSpec, HarnessName, Machine, ModelCatalog, FolderListing } from "./orchestration-protocol.js";
 import { Updates } from "./browser-updates.js";
 import {WorkflowInput,ReviewerBuildPanel} from "./browser-review.js";
-import {NewReviewProfile} from "./browser-review-profile.js";
+import {NewReviewProfile,EditReviewProfile} from "./browser-review-profile.js";
 import {daybreakModel} from "./reviewer-options.js";
 
 function RoomPicker({ rooms, value, onChange, id, allowNone = true }: { rooms: Room[]; value: string; onChange(value: string): void; id: string; allowNone?: boolean }) {
@@ -72,12 +72,13 @@ function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceSt
   const [room,setRoom]=useState(initial?.room??state.joined.find(row=>row.id===state.lastRoom)?.name??""),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const selected=state.control.machines.find(row=>row.id===machine&&row.online),profiles=selected?.dockerReviews??[],chosen=profiles.some(row=>row.id===profile)?profile:profiles[0]?.id??"";
   const [workflow,setWorkflow]=useState(""),[models,setModels]=useState<ModelCatalog>(),[model,setModel]=useState(""),[modelError,setModelError]=useState("");
-  const [creatingProfile,setCreatingProfile]=useState(false);
+  const [creatingProfile,setCreatingProfile]=useState(false),[editingProfile,setEditingProfile]=useState(false);
   const [name,setName]=useState(initial?.name.replace(/-(primary|secondary)$/,"")??""),[repository,setRepository]=useState(initial?.repository??""),[primaryModel,setPrimaryModel]=useState("opus"),[prompt,setPrompt]=useState("");
   const ready=profiles.find(row=>row.id===chosen)?.ready!==false;
   useEffect(()=>{let active=true;setModels(undefined);setModel("");setModelError("");if(selected?.reviewSetup&&chosen&&ready)void store.reviewerModels(machine,chosen).then(catalog=>{if(active){setModels(catalog);setModel(previous=>previous||daybreakModel(catalog.models)||"");}}).catch(error=>{if(active)setModelError(error.message);});return()=>{active=false;};},[machine,chosen,ready,selected?.reviewSetup,store]);
   useEffect(()=>{if(initial?.review)void store.reviewWorkflow(initial.id).then(document=>setWorkflow(document.text)).catch(()=>{});},[initial?.id,store]);
   useEffect(()=>{if(!machine){const first=state.control.machines.find(row=>row.online&&(row.reviewProfiles||row.dockerReviews?.length));if(first)setMachine(first.id);}},[machine,state.control.machines]);
+  if(editingProfile&&selected&&chosen)return <EditReviewProfile key={selected.id} machine={selected} profileId={chosen} store={store} close={()=>setEditingProfile(false)}/>;
   if(creatingProfile&&selected)return <NewReviewProfile key={selected.id} machine={selected} store={store} close={()=>setCreatingProfile(false)} saved={profile=>{setProfile(profile.id);setCreatingProfile(false);}}/>;
   return <Modal id="new-review-dialog" open onOpenChange={open=>{if(!open&&!busy)close();}} title="New Docker review pair" description="Claude Code and OMP share one checkout and analysis cache. Stop, resume and archive apply to the whole pair.">
     <Field label="Launch type" htmlFor="review-type"><select id="review-type" className="select" value="review" disabled={busy} onChange={()=>individual()}><option value="agent">Individual agent</option><option value="review">Docker review pair</option></select></Field>
@@ -89,6 +90,7 @@ function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceSt
     }}>
       <Field label="Run on" htmlFor="review-machine"><select id="review-machine" className="select" required value={machine} onChange={event=>{setMachine(event.target.value);setProfile("");}}><option value="" disabled>Choose a machine</option>{state.control.machines.map(row=><option key={row.id} value={row.id} disabled={!row.online}>{row.name}{!row.online?" — offline":""}</option>)}</select></Field>
       <Field label="Review profile" htmlFor="review-profile" hint="The worker profile supplies credentials and resource limits. You supply the workflow below."><select id="review-profile" className="select" required value={chosen} disabled={!profiles.length} onChange={event=>setProfile(event.target.value)}>{!profiles.length&&<option value="">No Docker review profile configured</option>}{profiles.map(row=><option key={row.id} value={row.id}>{row.label}{row.ready===false?" — image needs building":""}</option>)}</select></Field>
+      {selected?.reviewProfileEdit&&chosen&&<Button id="review-profile-edit" className="mb-4" onClick={()=>setEditingProfile(true)}>Edit selected profile</Button>}
       {selected&&chosen&&<ReviewerBuildPanel machine={selected} profile={chosen} store={store}/>}
       {selected?.reviewProfiles?<Button id="review-profile-create" className="mb-4" disabled={busy||profiles.length>=8} onClick={()=>setCreatingProfile(true)}>Create review profile</Button>:selected&&<p className="field-hint mb-4">Update this worker to create profiles here, or configure docker-reviews.json in its directory. <a href="https://github.com/momo5502/sideband/blob/main/containers/reviewer/README.md" target="_blank" rel="noreferrer">Setup instructions</a></p>}
       <Field label="Pair name" htmlFor="review-name" hint="Creates NAME-primary and NAME-secondary."><input id="review-name" className="input" name="name" required maxLength={50} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" value={name} onChange={event=>setName(event.target.value)} placeholder="review"/></Field>

@@ -1,5 +1,5 @@
 import {randomUUID} from "node:crypto";
-import {lstat,mkdir,open,realpath,rm} from "node:fs/promises";
+import {lstat,mkdir,open,realpath,rm,rename,stat,unlink} from "node:fs/promises";
 import {isAbsolute,join,relative} from "node:path";
 import {fields,text} from "./room-protocol.js";
 import {dockerProfile,type LocalDockerProfile} from "./docker-profiles.js";
@@ -7,6 +7,44 @@ import {discoveryAuth} from "./reviewer-models.js";
 import type {Registry} from "./persistence.js";
 
 export type ReviewProfileInput={label:string;claudeToken:string;ompAuth:string;primaryGithubToken?:string;secondaryGithubToken?:string;memoryMiB?:number;cpus?:number;domains?:string[]};
+export type ReviewProfilePatch={label?:string;memoryMiB?:number;cpus?:number;domains?:string[];claudeToken?:string|null;ompAuth?:string|null;primaryGithubToken?:string|null;secondaryGithubToken?:string|null};
+export type ReviewProfileSettings={id:string;label:string;memoryMiB:number;cpus:number;domains:string[];version:number;editable:boolean;secrets:Record<"claudeToken"|"ompAuth"|"primaryGithubToken"|"secondaryGithubToken",boolean>};
+const secretFiles={claudeToken:"claude-token",ompAuth:"omp-auth.json",primaryGithubToken:"github-primary",secondaryGithubToken:"github-secondary"} as const;
+export function reviewProfilePatch(input:unknown):ReviewProfilePatch{
+ const v=fields(input,["label","memoryMiB","cpus","domains",...Object.keys(secretFiles)]),placeholder={label:"validation",claudeToken:"validation",ompAuth:'{"version":1,"credentials":[{"provider":"validation","credential":{"type":"api_key"}}]}'};
+ const checked=reviewProfileInput({...placeholder,...Object.fromEntries(Object.entries(v).filter(([,value])=>value!==null))}),result:Record<string,unknown>={};
+ for(const key of Object.keys(v))result[key]=v[key]===null?null:checked[key as keyof ReviewProfileInput];
+ if(["label","memoryMiB","cpus","domains"].some(key=>v[key]===null))throw new Error("Profile settings cannot be removed.");
+ return result as ReviewProfilePatch;
+}
+export function parseReviewProfileSettings(input:unknown):ReviewProfileSettings{
+ const v=fields(input,["id","label","memoryMiB","cpus","domains","version","editable","secrets"]),secrets=fields(v.secrets,Object.keys(secretFiles));
+ if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||!Number.isSafeInteger(v.version)||Number(v.version)<1||typeof v.editable!=="boolean"||Object.keys(secretFiles).some(key=>typeof secrets[key]!=="boolean"))throw new Error("Invalid review profile settings.");
+ const config=reviewProfilePatch({label:v.label,memoryMiB:v.memoryMiB,cpus:v.cpus,domains:v.domains});
+ return{id:v.id,label:config.label!,memoryMiB:config.memoryMiB!,cpus:config.cpus!,domains:config.domains!,version:Number(v.version),editable:v.editable,secrets:secrets as ReviewProfileSettings["secrets"]};
+}
+export async function reviewProfileSettings(registry:Registry,profile:LocalDockerProfile):Promise<ReviewProfileSettings>{
+ const secrets={} as ReviewProfileSettings["secrets"];
+ for(const key of Object.keys(secretFiles) as (keyof typeof secretFiles)[]){const path=profile[`${key}File`];secrets[key]=!!path&&await stat(path).then(info=>info.isFile()&&info.size>0,()=>false);}
+ return{id:profile.id,label:profile.label,memoryMiB:profile.memoryMiB,cpus:profile.cpus,domains:profile.domains,version:registry.get<number>("docker-profile-version",profile.id)??1,editable:!!registry.get("docker-profile",profile.id),secrets};
+}
+/** Called through the worker's serialized editor queue. Existing values are never returned. */
+export async function editReviewProfile(root:string,registry:Registry,id:string,input:unknown,version:number):Promise<LocalDockerProfile>{
+ const patch=reviewProfilePatch(input),stored=registry.get<LocalDockerProfile>("docker-profile",id);
+ if(!stored)throw new Error("Edit manual profiles in the worker's docker-reviews.json file.");
+ if(!Number.isSafeInteger(version)||version<1||(registry.get<number>("docker-profile-version",id)??1)!==version)throw new Error("The profile changed. Reopen it before saving.");
+ const canonical=await realpath(root),base=join(canonical,"review-profile-secrets"),directory=join(base,id);
+ if(!/^review-[a-f0-9-]{36}$/.test(id))throw new Error("Invalid saved profile ID.");
+ try{for(const path of [base,directory]){const info=await lstat(path);if(!info.isDirectory()||info.isSymbolicLink()||await realpath(path)!==path||process.platform!=="win32"&&(info.mode&0o077)!==0)throw new Error("Unsafe profile storage.");}}catch{throw new Error("Profile storage is missing or unsafe. Check worker directory permissions.");}
+ const profile=dockerProfile({...stored,...Object.fromEntries(Object.entries(patch).filter(([key])=>!(key in secretFiles)))});
+ for(const key of Object.keys(secretFiles) as (keyof typeof secretFiles)[]){if(!(key in patch))continue;const path=join(directory,secretFiles[key]),property=`${key}File` as const;if(stored[property]&&stored[property]!==path)throw new Error("Unsafe saved credential path.");profile[property]=path;}
+ try{
+  for(const key of Object.keys(secretFiles) as (keyof typeof secretFiles)[]){if(!(key in patch))continue;const path=profile[`${key}File`]!,temporary=join(directory,`.${secretFiles[key]}-${randomUUID()}.tmp`);let handle;
+   try{handle=await open(temporary,"wx",0o600);await handle.writeFile(patch[key]??"","utf8");await handle.sync();await handle.close();handle=undefined;await rename(temporary,path);}finally{await handle?.close().catch(()=>{});await unlink(temporary).catch(()=>{});}
+  }
+  await registry.change(()=>{registry.put("docker-profile",id,profile);registry.put("docker-profile-version",id,version+1);});return profile;
+ }catch{throw new Error("Could not finish saving the profile. Check worker storage and retry the edit.");}
+}
 export const profileTransportSafe=(transport?:{encrypted?:boolean;remoteAddress?:string})=>!!transport&&(transport.encrypted===true||["127.0.0.1","::1","::ffff:127.0.0.1"].includes(transport.remoteAddress??""));
 /** Shared validation at the server and worker. Never echo credential values in errors. */
 export function reviewProfileInput(input:unknown):ReviewProfileInput{

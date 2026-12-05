@@ -641,6 +641,8 @@ export class BrowserWorkspace {
     reviewerBuild(machineId, action, profile) { return this.requireClient().request("control.review_build", { machineId, action, profile }); }
     reviewerModels(machineId, profile) { return this.requireClient().request("control.review_models", { machineId, profile }); }
     async createReviewProfile(machineId, profile) { const result = await this.requireClient().request("control.review_profile", { machineId, profile }); await this.refreshControl(); return result; }
+    async reviewProfileSettings(machineId, profileId, patch, version) { const result = await this.requireClient().request("control.review_profile_settings", { machineId, profileId, ...(patch !== undefined ? { patch, version } : {}) }); if (patch !== undefined)
+        await this.refreshControl(); return result; }
     async action(id, action, params = {}) {
         const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
         await this.refreshControl();

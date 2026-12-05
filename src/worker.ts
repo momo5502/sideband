@@ -27,7 +27,7 @@ import type { DockerPairConfig, SavedDockerPair } from "./docker-review-runner.j
 import {ReviewWorkflows,workflowText} from "./review-workflow.js";
 import {ReviewerBuild,reviewerPackage} from "./reviewer-build.js";
 import {reviewerModels} from "./reviewer-models.js";
-import {createReviewProfile,storedReviewProfiles} from "./review-profile.js";
+import {createReviewProfile,storedReviewProfiles,editReviewProfile,reviewProfileSettings} from "./review-profile.js";
 
 export type WorkerOptions = { profile: ConnectionProfile; entry: string; name?: string; root?: string; dockerProfiles?: string; omp?: Executable; codex?: Executable; claude?: Executable; pi?: Executable;
   onConnection?: (change: ConnectionChange) => void; onError?: (error: Error) => void; updater?: RuntimeUpdater };
@@ -42,6 +42,8 @@ export class Worker {
   private dockerSupport = false;
   private reviewSetup=false;
   private reviewProfileSupport=false;
+  private reviewProfileEdit=false;
+  private profileEdits=Promise.resolve();
   private reviewerBuild?:ReviewerBuild;
   private reviewQuery?:{id:string;task:Promise<import("./orchestration-protocol.js").ModelCatalog>};
   private reviewCatalogs=new Map<string,import("./orchestration-protocol.js").ModelCatalog>();
@@ -82,10 +84,10 @@ export class Worker {
       this.discoverySupport = false;
       this.discoveryControl = false;
       this.roomCredentialSupport = false;
-      this.dockerSupport = false;this.reviewSetup=false;this.reviewProfileSupport=false;
+      this.dockerSupport = false;this.reviewSetup=false;this.reviewProfileSupport=false;this.reviewProfileEdit=false;
       const {dockerReviews:_reviews,...baseMachine}=this.machine;
       let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
-      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true; }
+      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean;reviewProfileEdit?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true;this.reviewProfileEdit=response.capabilities?.reviewProfileEdit===true; }
       catch (original) {
         let error = original;
         if (error instanceof RoomError && /Invalid harness list/.test(error.message)) {
@@ -107,7 +109,7 @@ export class Worker {
       this.discover();
       // Optional capabilities are never sent to an older server or awaited by registration.
       if (this.modelSupport) for (const harness of this.machine.harnesses.filter(name => name !== "pi") as HarnessName[]) void this.refreshModels(harness).catch(() => {});
-      if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport) void this.client.request("control.features", { ...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+      if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport) void this.client.request("control.features", { ...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}),...(this.reviewProfileEdit?{reviewProfileEdit:true}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
         if (this.piSupport && this.machine.update) await this.client.request("control.worker_update", { update: this.wireUpdate() });
         if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi")) await this.refreshModels("pi");
       }).catch(() => {});
@@ -293,6 +295,20 @@ export class Worker {
   }
   private async command(command: ControlCommand): Promise<void> {
     try {
+      if(command.method==="review_profile_settings"){
+        if(!this.reviewProfileEdit||!this.store)throw new Error("Update this worker and server for profile editing.");
+        const {profileId,patch,version}=command.params;
+        if(typeof profileId!=="string"||Object.keys(command.params).some(key=>!["profileId","patch","version"].includes(key)))throw new Error("Invalid profile settings request.");
+        const task=this.profileEdits.then(async()=>{
+          let profile=this.dockerProfiles.get(profileId);if(!profile)throw new Error("Unknown review profile.");
+          const manual=(await loadDockerProfiles(this.options.dockerProfiles??join(this.root,"docker-reviews.json"))).some(row=>row.id===profileId);if(manual&&patch!==undefined)throw new Error("Edit manual profiles in the worker's docker-reviews.json file.");
+          if(patch!==undefined){const image=profile.image;profile=await editReviewProfile(this.root,this.store!.registry,profileId,patch,Number(version));this.dockerProfiles.set(profileId,{...profile,image});this.reviewCatalogs.delete(profileId);const publicProfile=this.machine.dockerReviews?.find(row=>row.id===profileId);if(publicProfile)publicProfile.label=profile.label;}
+          const settings=await reviewProfileSettings(this.store!.registry,profile);return{...settings,editable:settings.editable&&!manual};
+        });
+        this.profileEdits=task.then(()=>{},()=>{});const result=await task;
+        await this.client.request("control.reply",{id:command.id,result});
+        if(patch!==undefined)void this.client.request("control.features",{dockerReviews:this.reviewProfiles()}).catch(()=>{});return;
+      }
       if(command.method==="review_profile"){
         if(!this.reviewProfileSupport||!this.store)throw new Error("Update this worker and server for profile creation.");
         const {version}=await reviewerPackage(this.options.entry);
@@ -470,7 +486,7 @@ export class Worker {
     const disconnected = this.client.close(); await this.startup?.catch(() => {});
     if (this.inventoryTimer) clearInterval(this.inventoryTimer); if (this.leaseTimer) clearInterval(this.leaseTimer);
     await Promise.all([disconnected, this.models.close(),this.reviewerBuild?.cancel(),this.reviewQuery?.task.catch(()=>{})]); await this.inventory?.catch(() => {}); await this.discovering;
-    await Promise.allSettled([...this.recovering.values()]); await this.leaseTask;
+    await Promise.allSettled([...this.recovering.values()]); await this.leaseTask;await this.profileEdits;
     if (this.store) { const registry = this.store.registry; await registry.change(() => { if (registry.get<Lease>("meta", "worker-lease")?.owner === this.owner) registry.remove("meta", "worker-lease"); }); await this.store.close(); }
   }
 }
