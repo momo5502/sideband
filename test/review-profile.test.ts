@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtemp,readFile,rm,stat,symlink,mkdir,realpath} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join,relative,isAbsolute} from "node:path";
+import {Registry} from "../src/persistence.js";
+import {createReviewProfile,reviewProfileInput,storedReviewProfiles,profileTransportSafe} from "../src/review-profile.js";
+
+const input={label:"Synthetic reviewers",claudeToken:"fake-claude-test-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"fake-access",refresh:"fake-refresh",expires:1}}]}),primaryGithubToken:"fake-github-write"};
+test("credential transfer requires TLS or an actual loopback peer",()=>{
+ for(const remoteAddress of ["127.0.0.1","::1","::ffff:127.0.0.1"])assert.equal(profileTransportSafe({remoteAddress}),true);
+ for(const remoteAddress of ["192.168.1.1","203.0.113.1","127.0.0.1.attacker.test",undefined]){assert.equal(profileTransportSafe({remoteAddress}),false);assert.equal(profileTransportSafe({remoteAddress,encrypted:true}),true);}
+ assert.equal(profileTransportSafe(),false);
+});
+test("web profiles validate bounded write-only values without accepting worker paths",()=>{
+ assert.equal(reviewProfileInput(input).label,input.label);
+ for(const change of [{claudeTokenFile:"/private/key"},{image:"attacker/image"},{id:"chosen"},{claudeToken:"two tokens"},{ompAuth:"fake-secret-invalid-json"},{ompAuth:'{"version":1,"credentials":[]}'},{memoryMiB:1},{cpus:99},{domains:["localhost"]},{ompAuth:"x".repeat(100000)}]){
+  assert.throws(()=>reviewProfileInput({...input,...change}),error=>error instanceof Error&&!error.message.includes("fake-secret")&&!error.message.includes("fake-access"));
+ }
+});
+test("worker stores profile secrets privately and metadata survives restart without secret values",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"sideband-web-profile-")),file=join(root,"profiles.sqlite");let registry=await Registry.open(file,"worker");
+ try{
+  const profile=await createReviewProfile(root,registry,input,"sideband-reviewer:test",[]);
+  const path=relative(await realpath(root),profile.claudeTokenFile);assert.ok(path&&!path.startsWith("..")&&!isAbsolute(path));
+  assert.equal(await readFile(profile.claudeTokenFile,"utf8"),input.claudeToken);
+  assert.equal(await readFile(profile.ompAuthFile,"utf8"),input.ompAuth);
+  const saved=JSON.stringify(registry.all("docker-profile"));for(const value of ["fake-claude-test-token","fake-refresh","fake-access","fake-github-write"])assert.ok(!saved.includes(value));
+  if(process.platform!=="win32"){assert.equal((await stat(profile.claudeTokenFile)).mode&0o777,0o600);assert.equal((await stat(join(root,"review-profile-secrets"))).mode&0o777,0o700);}
+  await registry.close();registry=await Registry.open(file,"worker");assert.equal(storedReviewProfiles(registry)[0]!.id,profile.id);
+  const existing=Array.from({length:7},(_,i)=>({...profile,id:`existing-${i}`}));
+  await assert.rejects(createReviewProfile(root,registry,input,"sideband-reviewer:test",existing),/eight-profile/);
+ }finally{await registry.close();assert.ok(root.startsWith(join(tmpdir(),"sideband-web-profile-")));await rm(root,{recursive:true,force:true});}
+});
+test("profile storage refuses a linked secret directory",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"sideband-web-profile-")),outside=join(root,"outside");await mkdir(outside);const registry=await Registry.open(join(root,"profiles.sqlite"),"worker");
+ try{
+  await symlink(outside,join(root,"review-profile-secrets"),process.platform==="win32"?"junction":"dir");
+  await assert.rejects(createReviewProfile(root,registry,input,"sideband-reviewer:test",[]),/Could not save/);assert.equal(storedReviewProfiles(registry).length,0);
+ }finally{await registry.close();assert.ok(root.startsWith(join(tmpdir(),"sideband-web-profile-")));await rm(root,{recursive:true,force:true});}
+});

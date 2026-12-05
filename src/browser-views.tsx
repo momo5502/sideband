@@ -43,7 +43,7 @@ export function Sidebar({ store, state, close, onNew, onReview=onNew, onJoin, on
         <button id="agents-open" type="button" className="nav-row" aria-current={state.view.kind === "agents" || state.view.kind === "agent" ? "true" : undefined} title={failed ? `${failed} agents failed` : "Browse all agents"} onClick={() => { store.showAgents(); close(); }}>
           <span className="nav-icon"><Bot size={18} />{failed > 0 && <Status state="failed" />}</span><span className="row-copy"><span className="row-name">Agents</span></span><span className="agent-count">{agents.length}</span>
         </button>
-        <Button id="new-agent" variant="ghost" icon aria-label="New agent" title="New agent" onClick={onNew}><Plus size={16} /></Button>
+        <Button id="new-agent" variant="ghost" className="nav-add" onClick={onNew}><Plus size={13} />New agent</Button>
       <Button id="new-review-pair" variant="ghost" className="nav-add" onClick={onReview}><Plus size={13}/>New reviewer pair</Button>
       </section>
     </nav>

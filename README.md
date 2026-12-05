@@ -185,7 +185,7 @@ Registered workers can request an `sbr1.` room credential for a web-assigned job
 
 Normal workers and host runners still hold administrator credentials and must remain trusted. Other isolated launchers must pass only the returned scoped profile and matching reviewer key, never the worker's saved profile. A stolen reviewer credential and key permit impersonation within that room until expiry or revocation.
 
-For containerized reviews, configure a [worker-local Docker review profile](containers/reviewer/README.md#launch-from-the-web-panel), then choose **New reviewer pair**. Build the image from the panel, select the repository and room, and supply your workflow document. Claude and OMP share a checkout and analysis cache; stop/resume restores both sessions. Edit the workflow later from either reviewer; both receive updates, four-hour reminders and a refresh after resume.
+For containerized reviews, choose **New reviewer pair ? Create review profile** to supply credentials and resource limits for the selected worker. [Build the image from the panel](containers/reviewer/README.md#launch-from-the-web-panel), select the repository and room, and supply your workflow document. Claude and OMP share a checkout and analysis cache; stop/resume restores both sessions. Edit the workflow later from either reviewer; both receive updates, four-hour reminders and a refresh after resume.
 
 The container has no direct network or host mounts. Its four assigned-room tools are mediated by the trusted host runner, so neither the Sideband password nor signing keys enter it. Model/GitHub credentials remain readable inside the container, as part of the shared reviewer trust boundary.
 

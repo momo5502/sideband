@@ -115,13 +115,24 @@ requirement for every kernel build. The tiny smoke uses a 1 GiB heap under its
 
 ## Launch from the web panel
 
-Create the profile below, restart the worker, then use **New reviewer pair →
-Build reviewer image** on the selected machine. You can also build manually with
-the command above. Sideband never accepts a Dockerfile, build context or image URL
-from the browser. Restart the worker after creating
-`docker-reviews.json` in its workspace root (by default `~/.sideband/workspaces`,
-or the directory passed to `worker --directory` / `server --worker-directory`).
-Only profile IDs, labels and image readiness are advertised to the server.
+Choose **New reviewer pair ? Run on ? Create review profile**. Paste a dedicated
+Claude setup token and upload a filtered OMP auth export; optionally add separate
+GitHub tokens for primary and secondary. Save, then **Build reviewer image**.
+The profile appears immediately, without restarting the worker. Credentials are
+write-only: the panel never returns them. They travel through the authenticated
+server to the selected worker, so use HTTPS (or localhost). The worker saves them
+in private files under `review-profile-secrets` in its workspace root; Windows
+uses the worker account's inherited ACLs. Treat worker backups as secret.
+
+The image is built from the installed Sideband package. The browser cannot supply
+credential file paths, a Dockerfile, a build context or an image URL.
+
+For local-only credential handling or custom egress domains/images, the manual
+alternative remains `docker-reviews.json` in the worker's workspace root (default
+`~/.sideband/workspaces`, or `worker --directory` / `server --worker-directory`).
+Restart after editing that file. Manual and panel-created profiles share an
+eight-profile limit; a manual profile takes precedence if IDs coincide. Only IDs,
+labels and image readiness are advertised.
 
 Example for a Windows worker running Docker's Linux engine:
 
@@ -163,7 +174,8 @@ The worker reads only these explicitly configured files at launch/resume. It doe
 not inspect your interactive harness login stores. Optional GitHub files each hold
 one dedicated token: restrict primary to the review repository's necessary PR/issue
 write permissions, and secondary to read access. Omit those fields if not needed.
-Never paste credentials into Sideband chat or browser forms.
+Never paste credentials into Sideband chat. Use only the dedicated profile form
+over HTTPS or localhost, or the worker-local files above.
 
 Supply your trusted workflow by pasting or uploading it in **New reviewer pair**.
 An optional worker-profile `workflowFile` remains a fallback for older launch clients.

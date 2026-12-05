@@ -20,3 +20,18 @@ test("web form launches a Claude/OMP pair on a Docker-only machine using public 
   page.click("#review-workflow-open");await until(()=>page!.doc.querySelector<HTMLTextAreaElement>("#review-workflow")?.value==="operator workflow");page.fill("#review-workflow","edited workflow");page.click("#workflow-save");await until(()=>commands.some(command=>command.method==="review_workflow"&&command.params.text==="edited workflow"));
  }finally{await page?.close();await worker.close();await server.close();}
 });
+
+test("web creates the first reviewer profile without paths or a worker restart",{timeout:testTimeout(30000)},async()=>{
+ const server=await RoomServer.start({host:"127.0.0.1",port:0,statusPort:0}),worker=new RoomClient({server:`127.0.0.1:${server.port}`,password:server.password}),machineId=randomUUID();let page:Awaited<ReturnType<typeof browserPage>>|undefined;
+ const commands:any[]=[];worker.onEvent((event,command)=>{if(event!=="control.command")return;commands.push(command);const result=command.method==="review_profile"?{id:`review-${randomUUID()}`,label:command.params.label,ready:false}:{phase:"idle",log:""};void worker.request("control.reply",{id:command.id,result});});
+ try{
+  await worker.connect();await worker.request("control.worker",{machine:{id:machineId,name:"Empty Docker VPS",platform:"linux",harnesses:[],online:true}});await worker.request("control.features",{reviewSetup:true,reviewProfiles:true,dockerReviews:[]});
+  page=await browserPage(server);await page.login();await page.agents();page.click("#reviewers-create");await until(()=>!!page!.doc.querySelector("#review-profile-create"));
+  assert.equal(page.get<HTMLSelectElement>("#review-machine").value,machineId);page.fill("#review-name","keep-name");page.fill("#review-repository","https://github.com/example/keep.git");page.click("#review-profile-create");await until(()=>!!page!.doc.querySelector("#review-profile-form"));
+  assert.equal(page.get<HTMLInputElement>("#review-profile-claude").type,"password");page.fill("#review-profile-label","New profile");page.fill("#review-profile-claude","fake-claude-token");
+  const file=page.get<HTMLInputElement>("#review-profile-auth");Object.defineProperty(file,"files",{value:[{size:100,text:async()=>JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"api_key",key:"fake-key"}}]})}]});file.dispatchEvent(new page.dom.window.Event("change",{bubbles:true}));
+  await until(()=>!page!.get<HTMLButtonElement>("#review-profile-save").disabled);page.submit("#review-profile-form");await until(()=>!!page!.doc.querySelector("#review-image-build"));
+  assert.equal(page.get<HTMLInputElement>("#review-name").value,"keep-name");assert.equal(page.get<HTMLInputElement>("#review-repository").value,"https://github.com/example/keep.git");assert.match(page.get<HTMLSelectElement>("#review-profile").textContent!,/New profile/);assert.equal(!!page.doc.querySelector("#review-profile-claude"),false);assert.equal(page.get<HTMLButtonElement>("#review-image-build").disabled,false);
+  const command=commands.find(row=>row.method==="review_profile");assert.equal(command.params.claudeToken,"fake-claude-token");assert.ok(!JSON.stringify(command.params).includes("File"));assert.deepEqual(page.errors.map(error=>error.message),[]);
+ }finally{await page?.close();await worker.close();await server.close();}
+});

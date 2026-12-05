@@ -1,0 +1,28 @@
+import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+import { useState } from "react";
+import { Button, ErrorMessage, Field, Modal, Spinner } from "./browser-components.js";
+export function NewReviewProfile({ machine, store, close, saved }) {
+    const [busy, setBusy] = useState(false), [error, setError] = useState(""), [auth, setAuth] = useState("");
+    const secure = window.location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
+    return _jsx(Modal, { id: "new-review-profile-dialog", open: true, onOpenChange: open => { if (!open && !busy)
+            close(); }, title: "Create review profile", description: `Saved privately on ${machine.name}. Credentials are sent through this server to the worker, never to a room, and cannot be read back from the panel.`, children: _jsxs("form", { id: "review-profile-form", autoComplete: "off", onSubmit: event => {
+                event.preventDefault();
+                if (busy || !secure)
+                    return;
+                const form = new FormData(event.currentTarget), element = event.currentTarget;
+                const optional = (name) => String(form.get(name) ?? "").trim() || undefined;
+                const profile = { label: String(form.get("label") ?? "").trim(), claudeToken: String(form.get("claudeToken") ?? ""), ompAuth: auth, primaryGithubToken: optional("primaryGithubToken"), secondaryGithubToken: optional("secondaryGithubToken"), memoryMiB: Number(form.get("memoryMiB")), cpus: Number(form.get("cpus")) };
+                if (new TextEncoder().encode(JSON.stringify(profile)).length > 192 * 1024) {
+                    setError("Profile input exceeds 192 KiB.");
+                    return;
+                }
+                setBusy(true);
+                setError("");
+                void store.createReviewProfile(machine.id, profile).then(profile => { element.reset(); setAuth(""); saved(profile); }).catch(() => setError("Could not save the profile. Check the credentials, worker connection, storage permissions and eight-profile limit.")).finally(() => setBusy(false));
+            }, children: [_jsxs("fieldset", { disabled: busy || !secure, className: "review-profile-fields", children: [_jsx(Field, { label: "Profile name", htmlFor: "review-profile-label", children: _jsx("input", { id: "review-profile-label", name: "label", className: "input", required: true, maxLength: 100, defaultValue: "Reviewers" }) }), _jsx(Field, { label: "Claude setup token", htmlFor: "review-profile-claude", hint: "Run claude setup-token in your terminal, then paste the dedicated token here.", children: _jsx("input", { id: "review-profile-claude", name: "claudeToken", className: "input", type: "password", autoComplete: "new-password", required: true, maxLength: 16384 }) }), _jsx(Field, { label: "OMP auth export", htmlFor: "review-profile-auth", hint: "Upload the JSON from omp auth export, filtered to the accounts these reviewers need (normally openai-codex). At most 96 KiB.", children: _jsx("input", { id: "review-profile-auth", type: "file", accept: ".json,application/json", onChange: event => { const file = event.target.files?.[0]; setAuth(""); if (!file)
+                                    return; if (file.size > 96 * 1024) {
+                                    setError("OMP auth exports must be at most 96 KiB.");
+                                    return;
+                                } void file.text().then(text => { setAuth(text); setError(""); }).catch(() => setError("Could not read the OMP export.")); } }) }), _jsx("p", { className: "field-hint mb-4", role: "status", children: auth ? "OMP export loaded" : "No OMP export loaded" }), _jsxs("details", { className: "mb-4", children: [_jsx("summary", { children: "GitHub access and resources" }), _jsx(Field, { label: "Primary GitHub token (optional)", htmlFor: "review-profile-github-primary", hint: "A fine-grained token limited to the review repository. Primary posts comments and reviews.", children: _jsx("input", { id: "review-profile-github-primary", name: "primaryGithubToken", type: "password", className: "input", autoComplete: "new-password", maxLength: 16384 }) }), _jsx(Field, { label: "Secondary GitHub token (optional)", htmlFor: "review-profile-github-secondary", hint: "Read-only access for the secondary reviewer.", children: _jsx("input", { id: "review-profile-github-secondary", name: "secondaryGithubToken", type: "password", className: "input", autoComplete: "new-password", maxLength: 16384 }) }), _jsxs("div", { className: "form-grid", children: [_jsx(Field, { label: "Memory (MiB)", htmlFor: "review-profile-memory", children: _jsx("input", { id: "review-profile-memory", name: "memoryMiB", type: "number", className: "input", min: 2048, max: 65536, required: true, defaultValue: 12288 }) }), _jsx(Field, { label: "CPUs", htmlFor: "review-profile-cpus", children: _jsx("input", { id: "review-profile-cpus", name: "cpus", type: "number", className: "input", min: 1, max: 16, step: "0.5", required: true, defaultValue: 4 }) })] })] })] }), !secure && _jsx("p", { className: "field-hint", children: "Open this panel over HTTPS or localhost before entering credentials." }), _jsx(ErrorMessage, { text: error }), _jsxs("div", { className: "form-actions", children: [_jsx(Button, { variant: "ghost", disabled: busy, onClick: close, children: "Cancel" }), _jsxs(Button, { id: "review-profile-save", type: "submit", variant: "primary", disabled: busy || !secure || !auth, children: [busy && _jsx(Spinner, {}), "Save profile"] })] })] }) });
+}
+//# sourceMappingURL=browser-review-profile.js.map

@@ -26,6 +26,10 @@ test("web launch assigns a Docker pair without host harnesses and coordinates bo
     assert.equal(commands[0].method,"launch_review");assert.equal(commands[0].params.ownerId,web.identity!.id);
     await assert.rejects(worker.request("control.review_workflow",{agentId:launched.primaryId}),/authenticated web panel/);
     await assert.rejects(worker.request("control.review_build",{machineId,action:"start",profile:"local"}),/authenticated web panel/);
+    await assert.rejects(worker.request("control.review_profile",{machineId,profile:{}}),/authenticated web panel/);
+    await assert.rejects(web.request("control.review_profile",{machineId,profile:{}}),/profile creation support/);
+    await worker.request("control.features",{reviewProfiles:true});
+    await assert.rejects(web.request("control.review_profile",{machineId,profile:{claudeTokenFile:"/private/key"}}),/Unexpected/);
     await assert.rejects(web.request("control.review_build",{machineId,action:"start",profile:"local",context:"/arbitrary"}),/Unexpected/);
     await web.request("control.review_workflow",{agentId:launched.primaryId,text:"operator revision",version:1});
     assert.equal(commands.at(-1).method,"review_workflow");assert.equal(commands.at(-1).params.pairId,launched.pairId);

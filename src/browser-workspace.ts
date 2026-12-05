@@ -426,6 +426,7 @@ export class BrowserWorkspace {
   reviewWorkflow(agentId:string,text?:string,version?:number){return this.requireClient().request<import("./review-workflow.js").ReviewWorkflow>("control.review_workflow",{agentId,...(text!==undefined?{text,version}:{})});}
   reviewerBuild(machineId:string,action:"status"|"start"|"cancel",profile:string){return this.requireClient().request<import("./reviewer-build.js").ReviewBuild>("control.review_build",{machineId,action,profile});}
   reviewerModels(machineId:string,profile:string){return this.requireClient().request<import("./orchestration-protocol.js").ModelCatalog>("control.review_models",{machineId,profile});}
+  async createReviewProfile(machineId:string,profile:import("./review-profile.js").ReviewProfileInput){const result=await this.requireClient().request<import("./orchestration-protocol.js").DockerReviewProfile>("control.review_profile",{machineId,profile});await this.refreshControl();return result;}
   async action(id: string, action: string, params: Record<string, unknown> = {}) {
     const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
     await this.refreshControl();

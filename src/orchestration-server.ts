@@ -9,6 +9,7 @@ import type { RuntimeUpdater } from "./updater.js";
 import type { Registry } from "./persistence.js";
 import { UpdateFleet } from "./update-fleet.js";
 import { discoveredSession } from "./plugin-presence.js";
+import {reviewProfileInput,profileTransportSafe} from "./review-profile.js";
 import {workflowText} from "./review-workflow.js";
 
 type Peer = { socket: WebSocket; kind: "worker" | "runner"; id: string; rename?: boolean };
@@ -161,7 +162,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true } } : { capabilities: { rename: true } }) };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -192,11 +193,11 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup"]);
+      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles"]);
       if (!Object.values(args).length || Object.entries(args).some(([key,value]) => key!=="dockerReviews"&&value !== true)) throw new Error("Invalid capability.");
       if (args.rename) peer.rename = true;
       if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
-        if(args.reviewSetup)machine.reviewSetup=true;
+        if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;
         if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label","ready"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||v.ready!==undefined&&typeof v.ready!=="boolean")throw new Error("Invalid Docker profile ID or readiness.");return{id:v.id,label:text(v.label,"Docker profile label",100),...(v.ready!==undefined?{ready:v.ready as boolean}:{})};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
         await this.save("machine", peer.id, machine); }
       this.changed(); return {};
@@ -266,6 +267,18 @@ export class OrchestrationServer {
       return {};
     }
     if (!browser) throw new Error("Orchestration controls are available through the authenticated web panel.");
+    if(method==="control.review_profile"){
+      const args=fields(params,["machineId","profile"]),machine=this.machines.get(uuid(args.machineId)),peer=this.workers.get(String(args.machineId));
+      if(!machine?.online||!machine.reviewProfiles||!peer)throw new Error("Choose an online worker with profile creation support.");
+      // Check real transport addresses, never forwarded headers. Both hops carry secrets.
+      const safe=(ws:WebSocket)=>profileTransportSafe((ws as unknown as {_socket?:{encrypted?:boolean;remoteAddress?:string}})._socket);
+      if(!safe(socket)||!safe(peer.socket))throw new Error("Profile credentials require HTTPS or a loopback connection on both hops.");
+      const input=reviewProfileInput(args.profile),result=fields(await this.dispatch(peer,"review_profile",input),["id","label","ready"]);
+      if(typeof result.id!=="string"||!/^review-[a-f0-9-]{36}$/.test(result.id)||typeof result.ready!=="boolean")throw new Error("Invalid saved profile response.");
+      const profile={id:result.id,label:text(result.label,"profile label",100),ready:result.ready};
+      machine.dockerReviews=[...(machine.dockerReviews??[]).filter(row=>row.id!==profile.id),profile];
+      await this.save("machine",machine.id,machine);this.changed();return profile;
+    }
     if(method==="control.review_build"||method==="control.review_models"){
       const args=fields(params,["machineId","profile","action"]),machine=this.machines.get(uuid(args.machineId));
       if(!machine?.online||!machine.reviewSetup)throw new Error("Choose an online worker with reviewer setup support.");
