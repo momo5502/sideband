@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { HarnessProcess } from "./harness-process.js";
 import { ManagedRoomTools } from "./managed-room-tools.js";
-import { managedInstructions, type Executable, type OmpHost } from "./managed-omp.js";
+import { managedInstructions, type Executable, type OmpHost, type HarnessRuntime } from "./managed-omp.js";
 import type { ManagedHarness } from "./managed-terminal.js";
 import { hasClaudeSession } from "./claude-transcript.js";
 
@@ -16,16 +16,18 @@ export class ManagedClaude implements ManagedHarness {
   private streamed = new Set<string>();
   private stopping = false;
   private closing?: Promise<void>;
-  constructor(private readonly executable: Executable, private readonly cwd: string, private readonly directory: string, private readonly host: OmpHost, private readonly entry: string, private readonly configuration = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")) {
+  constructor(private readonly executable: Executable, private readonly cwd: string, private readonly directory: string, private readonly host: OmpHost, private readonly entry: string, private readonly configuration = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), private readonly runtime: HarnessRuntime = {}) {
     this.process = new HarnessProcess(host, "claude", frame => this.frame(frame)); this.tools = new ManagedRoomTools(host, join(directory, "room-tools.json"));
   }
   async start(options: { model?: string; effort?: string; resume?: string }): Promise<void> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 }); await this.tools.start();
     this.sessionFile = options.resume ?? randomUUID(); if (!/^[a-f0-9-]{36}$/.test(this.sessionFile)) throw new Error("Invalid Claude session ID.");
     const resume = !!options.resume && await hasClaudeSession(this.sessionFile, this.cwd, this.configuration);
+    if(options.resume&&this.runtime.isolated&&!resume)throw new Error("The saved Claude transcript is missing from this review's state volume.");
     const mcp = { mcpServers: { sideband_managed: { command: process.execPath, args: [this.entry, "managed-mcp", this.tools.path] } } };
     this.process.start(this.executable, ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages",
-      "--dangerously-skip-permissions", "--append-system-prompt", managedInstructions, "--mcp-config", JSON.stringify(mcp),
+      "--dangerously-skip-permissions", "--append-system-prompt", [managedInstructions, this.runtime.instructions].filter(Boolean).join("\n\n"), "--mcp-config", JSON.stringify(mcp),
+      ...(this.runtime.isolated ? ["--setting-sources", "user", "--strict-mcp-config"] : []),
       "--settings", JSON.stringify({ enabledPlugins: { "sideband@sideband": false } }), ...(resume ? ["--resume", this.sessionFile] : ["--session-id", this.sessionFile]),
       ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["--effort", options.effort] : [])], this.cwd);
     await this.process.request("initialize", {}); this.host.state("idle");

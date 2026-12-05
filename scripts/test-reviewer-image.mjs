@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const image = "sideband-reviewer:test";
 const docker = args => execFileSync("docker", args, { cwd: root, stdio: "inherit", windowsHide: true, timeout: 45 * 60 * 1000 });
-if (!process.argv.includes("--no-build")) docker(["build", "-f", "containers/reviewer/Dockerfile", "-t", image, "."]);
+if (!process.argv.includes("--no-build")) docker(["build", "--load", "-f", "containers/reviewer/Dockerfile", "-t", image, "."]);
 docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
   "--pids-limit", "256", "--memory", "4g", "--cpus", "2",
   "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=256m,mode=1777",

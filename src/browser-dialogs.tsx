@@ -60,7 +60,36 @@ function FolderPicker({ machine, store, value, onChange }: { machine?: Machine; 
     </section>}<ErrorMessage text={error} />
   </Field>;
 }
-export function NewAgent({ state, store, close, initial }: { state: WorkspaceState; store: BrowserWorkspace; close(): void; initial?: ManagedAgent }) {
+export function NewAgent(props:{state:WorkspaceState;store:BrowserWorkspace;close():void;initial?:ManagedAgent}){
+  const [review,setReview]=useState(!!props.initial?.review);
+  return review?<NewReviewPair {...props} individual={()=>setReview(false)}/>:<NewHostAgent {...props} docker={()=>setReview(true)}/>;
+}
+function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceState;store:BrowserWorkspace;close():void;individual():void;initial?:ManagedAgent}){
+  const [machine,setMachine]=useState(()=>state.control.machines.find(row=>row.online&&row.dockerReviews?.length)?.id??""),[profile,setProfile]=useState(initial?.review?.profile??"");
+  const [room,setRoom]=useState(initial?.room??state.joined.find(row=>row.id===state.lastRoom)?.name??""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const selected=state.control.machines.find(row=>row.id===machine&&row.online),profiles=selected?.dockerReviews??[],chosen=profiles.some(row=>row.id===profile)?profile:profiles[0]?.id??"";
+  useEffect(()=>{if(!machine){const first=state.control.machines.find(row=>row.online&&row.dockerReviews?.length);if(first)setMachine(first.id);}},[machine,state.control.machines]);
+  return <Modal id="new-review-dialog" open onOpenChange={open=>{if(!open&&!busy)close();}} title="New Docker review pair" description="Claude Code and OMP share one checkout and analysis cache. Stop, resume and archive apply to the whole pair.">
+    <Field label="Launch type" htmlFor="review-type"><select id="review-type" className="select" value="review" disabled={busy} onChange={()=>individual()}><option value="agent">Individual agent</option><option value="review">Docker review pair</option></select></Field>
+    <form id="review-launch-form" onSubmit={event=>{
+      event.preventDefault();if(busy||!selected||!chosen||!room.trim())return;const form=new FormData(event.currentTarget);setBusy(true);setError("");
+      void store.launchReview({machineId:machine,profile:chosen,name:String(form.get("name")??"").trim(),room:room.trim(),repository:String(form.get("repository")??"").trim(),
+        ...(form.get("primaryModel")?{primaryModel:String(form.get("primaryModel")).trim()}:{}),...(form.get("secondaryModel")?{secondaryModel:String(form.get("secondaryModel")).trim()}:{}),...(form.get("prompt")?{prompt:String(form.get("prompt")).trim()}:{}),
+      }).then(close).catch(error=>setError(error instanceof Error?error.message:"Review launch failed.")).finally(()=>setBusy(false));
+    }}>
+      <Field label="Run on" htmlFor="review-machine"><select id="review-machine" className="select" required value={machine} onChange={event=>{setMachine(event.target.value);setProfile("");}}><option value="" disabled>Choose a machine</option>{state.control.machines.map(row=><option key={row.id} value={row.id} disabled={!row.online}>{row.name}{!row.online?" — offline":""}</option>)}</select></Field>
+      <Field label="Review profile" htmlFor="review-profile" hint="The worker profile supplies the image, credentials, workflow and resource limits."><select id="review-profile" className="select" required value={chosen} disabled={!profiles.length} onChange={event=>setProfile(event.target.value)}>{!profiles.length&&<option value="">No Docker review profile configured</option>}{profiles.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}</select></Field>
+      {!profiles.length&&<p className="field-hint mb-4">Configure docker-reviews.json in the worker's directory and build the current reviewer image, then restart its worker. <a href="https://github.com/momo5502/sideband/blob/main/containers/reviewer/README.md" target="_blank" rel="noreferrer">Setup instructions</a></p>}
+      <Field label="Pair name" htmlFor="review-name" hint="Creates NAME-primary and NAME-secondary."><input id="review-name" className="input" name="name" required maxLength={50} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" defaultValue={initial?.name.replace(/-(primary|secondary)$/,"")} placeholder="review"/></Field>
+      <Field label="Repository" htmlFor="review-repository" hint="HTTPS URL. Only primary prepares and changes the shared checkout."><input id="review-repository" className="input" name="repository" type="url" required maxLength={2048} defaultValue={initial?.repository} placeholder="https://github.com/owner/repository.git"/></Field>
+      <Field label="Room" htmlFor="review-room"><RoomPicker id="review-room" rooms={allRooms(state)} value={room} onChange={setRoom} allowNone={false}/></Field>
+      <div className="form-grid"><Field label="Claude model" htmlFor="review-primary-model"><input id="review-primary-model" name="primaryModel" className="input" maxLength={256} placeholder="Harness default"/></Field><Field label="OMP model" htmlFor="review-secondary-model" hint="Choose provider/model for the exported account. Empty uses OMP’s clean-install default."><input id="review-secondary-model" name="secondaryModel" className="input" maxLength={256} placeholder="provider/model"/></Field></div>
+      <Field label="Initial instructions (optional)" htmlFor="review-prompt"><textarea id="review-prompt" name="prompt" className="textarea" rows={3} maxLength={16000} placeholder="Leave empty to wait for messages in the review room."/></Field>
+      <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-launch" type="submit" variant="primary" disabled={busy||!selected||!chosen||!room.trim()}>{busy?<Spinner/>:<Plus size={15}/>}Launch review pair</Button></div>
+    </form>
+  </Modal>;
+}
+function NewHostAgent({ state, store, close, initial, docker }: { state: WorkspaceState; store: BrowserWorkspace; close(): void; initial?: ManagedAgent; docker():void }) {
   const [source, setSource] = useState(initial?.folder ? "folder" : "new"), [folder, setFolder] = useState(initial?.folder ?? "");
   const [repository, setRepository] = useState(initial?.repository ?? ""), [name, setName] = useState(() => {
     return initial?.name ?? "";
@@ -110,6 +139,7 @@ export function NewAgent({ state, store, close, initial }: { state: WorkspaceSta
     setName(value.replace(/[^a-zA-Z0-9_-]/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 55));
   };
   return <Modal id="new-agent-dialog" open onOpenChange={open => { if (!open && !busy && !trustBusy) close(); }} title="New agent" description="Choose a machine, harness and workspace. Your agent stays available for new work.">
+    <Field label="Launch type" htmlFor="agent-type"><select id="agent-type" className="select" value="agent" disabled={busy||trustBusy} onChange={()=>docker()}><option value="agent">Individual agent</option><option value="review">Docker review pair</option></select></Field>
     <form id="agent-launch-form" onSubmit={event => {
       event.preventDefault(); if (busy || trustBusy || !selected || !canRun || source === "folder" && (!selected.folders || !folder)) return; setBusy(true); setError(""); const form = new FormData(event.currentTarget);
       const spec: LaunchSpec & { machineId: string } = { machineId: machine, ...(source === "folder" ? { folder } : repository.trim() ? { repository: repository.trim() } : {}), name: name.trim(), harness };
@@ -184,7 +214,7 @@ export function Settings({ state, store, close }: { state: WorkspaceState; store
 }
 export function AgentActionDialog({ mode, agent, state, store, close }: { mode: "room" | "remove"; agent: ManagedAgent; state: WorkspaceState; store: BrowserWorkspace; close(): void }) {
   const [room, setRoom] = useState(agent.room), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  return <Modal id="agent-action-dialog" returnFocus='button[aria-label="Agent actions"]' open onOpenChange={open => { if (!open && !busy) close(); }} title={mode === "room" ? "Change room" : `${agent.persistent ? "Archive" : agent.online ? "Remove" : "Forget"} ${agent.name}?`} description={mode === "room" ? "The agent leaves its current room and joins the one you choose." : agent.persistent ? "This stops the agent and moves it to Archived. Its workspace and harness session are kept so you can resume it later, including after restarting the machine." : agent.online ? "This stops the agent and removes it from the list. Its checkout and session files stay on the machine. You won’t be able to resume it from this panel afterward." : `This removes the offline entry. It may still be running on ${agent.machineName}; its runner will shut down when it reconnects to this server. Files stay on the machine.`}>
+  return <Modal id="agent-action-dialog" returnFocus='button[aria-label="Agent actions"]' open onOpenChange={open => { if (!open && !busy) close(); }} title={mode === "room" ? "Change room" : agent.review?"Archive review pair?":`${agent.persistent ? "Archive" : agent.online ? "Remove" : "Forget"} ${agent.name}?`} description={mode === "room" ? "The agent leaves its current room and joins the one you choose." : agent.review?"This stops the shared container and archives both reviewers. Their checkout, analysis cache and saved harness sessions stay in Docker volumes for resume.":agent.persistent ? "This stops the agent and moves it to Archived. Its workspace and harness session are kept so you can resume it later, including after restarting the machine." : agent.online ? "This stops the agent and removes it from the list. Its checkout and session files stay on the machine. You won’t be able to resume it from this panel afterward." : `This removes the offline entry. It may still be running on ${agent.machineName}; its runner will shut down when it reconnects to this server. Files stay on the machine.`}>
     <form id="agent-room-form" onSubmit={event => {
       event.preventDefault(); if (busy) return; setBusy(true); setError("");
       void (async () => {
@@ -195,7 +225,7 @@ export function AgentActionDialog({ mode, agent, state, store, close }: { mode: 
       })().catch(error => setError(error instanceof Error ? error.message : "Request failed.")).finally(() => setBusy(false));
     }}>
       {mode === "room" && <Field label="Room" htmlFor="agent-room"><RoomPicker id="agent-room" rooms={allRooms(state)} value={room} onChange={setRoom} /></Field>}
-      <ErrorMessage text={error} /><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="agent-room-apply" type="submit" variant={mode === "remove" ? "danger" : "primary"} disabled={busy}>{busy && <Spinner />}{mode === "room" ? "Save room" : agent.persistent ? "Archive agent" : agent.online ? "Remove agent" : "Forget agent"}</Button></div>
+      <ErrorMessage text={error} /><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="agent-room-apply" type="submit" variant={mode === "remove" ? "danger" : "primary"} disabled={busy}>{busy && <Spinner />}{mode === "room" ? "Save room" : agent.review?"Archive pair":agent.persistent ? "Archive agent" : agent.online ? "Remove agent" : "Forget agent"}</Button></div>
     </form></Modal>;
 }
 export function RenameDialog({ room, agent, store, close }: { room?: Room; agent?: ManagedAgent; store: BrowserWorkspace; close(): void }) {

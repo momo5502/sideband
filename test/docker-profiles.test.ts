@@ -1,0 +1,23 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { dockerProfile, loadDockerProfiles, reviewSecrets, reviewRepository } from "../src/docker-profiles.js";
+
+test("Docker profiles keep secret values local and require explicit file paths and public egress hosts",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"sideband-docker-profile-"));
+  try{
+    const config={id:"review",label:"Reviewers",image:"sideband-reviewer:local",claudeTokenFile:join(root,"claude-token"),ompAuthFile:join(root,"omp-auth")};
+    const profile=dockerProfile(config);
+    assert.equal(reviewRepository("https://github.com/example/repo.git",profile),"https://github.com/example/repo.git");
+    for(const url of ["http://github.com/repo","https://user:token@github.com/repo","https://github.com:444/repo","https://localhost/repo","https://github.com/repo#ref"])assert.throws(()=>reviewRepository(url,profile));
+    for(const input of [{...config,image:"--privileged"},{...config,domains:["*.example.org"]},{...config,claudeTokenFile:"relative"},{...config,cpus:0},{...config,memoryMiB:64},{...config,volumes:["/:/host"]}])assert.throws(()=>dockerProfile(input));
+    await writeFile(config.claudeTokenFile,"fake-claude-token\n");await writeFile(config.ompAuthFile,'{"fake":"test-only"}');
+    assert.deepEqual(await reviewSecrets(profile,"primary"),{claudeToken:"fake-claude-token",githubToken:undefined});
+    assert.deepEqual(await reviewSecrets(profile,"secondary"),{ompAuth:'{"fake":"test-only"}',githubToken:undefined});
+    const path=join(root,"docker-reviews.json");await writeFile(path,JSON.stringify({profiles:[config]}));assert.equal((await loadDockerProfiles(path))[0]!.id,"review");
+    await writeFile(config.ompAuthFile,"fake-secret-not-valid-json");await assert.rejects(reviewSecrets(profile,"secondary"),error=>error instanceof Error&&!error.message.includes("fake-secret"));
+    await writeFile(path,JSON.stringify({profiles:[config,config]}));await assert.rejects(loadDockerProfiles(path),/unique/);
+  }finally{assert.ok(root.startsWith(join(tmpdir(),"sideband-docker-profile-")));await rm(root,{recursive:true,force:true});}
+});

@@ -15,14 +15,14 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} React
     assert.equal(page.sockets.size, 0); await page.login(); await page.view(room.id, "project");
     await until(() => !!page.doc.querySelector("#messages strong"));
     assert.equal(page.doc.title, "project — Sideband"); assert.equal(page.doc.querySelectorAll(".pane-header").length, 1);
-    assert.equal(page.doc.querySelector("#navigation-dialog"), null, "mobile chat uses the full screen after selecting a room");
+    assert.equal(!!page.doc.querySelector("#navigation-dialog"), false, "mobile chat uses the full screen after selecting a room");
     const history = page.get("#messages .message-body"); assert.equal(history.querySelectorAll("br").length, 1); assert.equal(history.querySelectorAll("p").length, 2);
     const received: string[] = []; agent.onMessage(message => received.push(message.text));
     page.fill("#message", "My message\n**bold**"); page.submit("#compose"); await until(() => received.length === 1);
     assert.equal(received[0], "My message\n**bold**"); await until(() => page.get<HTMLTextAreaElement>("#message").value === "");
     page.fill("#message", "Unsent draft"); await agent.send('<img src=x onerror="window.hacked=true">\n<script>window.hacked=true</script>');
     await until(() => page.get("#messages").textContent!.includes("window.hacked=true"));
-    assert.equal(page.doc.querySelector("#messages img, #messages script"), null); assert.equal((page.dom.window as any).hacked, undefined);
+    assert.equal(!!page.doc.querySelector("#messages img, #messages script"), false); assert.equal((page.dom.window as any).hacked, undefined);
     assert.equal(page.get<HTMLTextAreaElement>("#message").value, "Unsent draft");
     await agent.send("Another message"); await until(() => page.get("#messages").textContent!.includes("Another message"));
     assert.ok(page.doc.querySelector(".message-continuation"), "consecutive messages group the sender header");
@@ -77,9 +77,9 @@ test("failed auto-login can be retried; forgetting during a connection cancels i
     const bad = server.password.slice(0, -1) + (server.password.endsWith("A") ? "B" : "A");
     const page = await browserPage(server, { saved: { login: JSON.stringify({ name: "retry", password: bad }) } }); pages.push(page);
     await until(() => !!page.doc.querySelector("#login-error") && !page.get<HTMLButtonElement>("#login-button").disabled);
-    await page.login("retry"); assert.equal(page.doc.querySelector("#login-error"), null);
+    await page.login("retry"); assert.equal(!!page.doc.querySelector("#login-error"), false);
     const cancelled = await browserPage(server, { saved: { login: JSON.stringify({ name: "cancel", password: server.password }) }, onOpen: window => window.document.getElementById("forget")?.click() }); pages.push(cancelled);
     await until(() => cancelled.doc.querySelector("#login-error")?.textContent === "Saved login removed." && cancelled.sockets.size === 0);
-    assert.equal(cancelled.save().login, null); assert.equal(cancelled.save().identity, null); assert.equal(cancelled.doc.querySelector("#app"), null);
+    assert.equal(cancelled.save().login, null); assert.equal(cancelled.save().identity, null); assert.equal(!!cancelled.doc.querySelector("#app"), false);
   } finally { for (const page of pages) await page.close(); await server.close(); }
 });

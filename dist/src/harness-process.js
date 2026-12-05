@@ -18,7 +18,7 @@ export class HarnessProcess {
         this.frame = frame;
     }
     start(executable, args, cwd) {
-        const child = this.child = spawn(executable.command, [...(executable.args ?? []), ...args], { cwd, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+        const child = this.child = spawn(executable.command, [...(executable.args ?? []), ...args], { cwd, env: { ...process.env, ...executable.env }, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
         const decoder = new StringDecoder("utf8");
         let buffer = "";
         child.stdout.on("data", (chunk) => {

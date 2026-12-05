@@ -14,7 +14,7 @@ export class HarnessProcess {
   private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: NodeJS.Timeout }>();
   constructor(private readonly host: OmpHost, private readonly protocol: "codex" | "claude", private readonly frame: (frame: any) => void) {}
   start(executable: Executable, args: string[], cwd: string): void {
-    const child = this.child = spawn(executable.command, [...(executable.args ?? []), ...args], { cwd, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
+    const child = this.child = spawn(executable.command, [...(executable.args ?? []), ...args], { cwd, env: { ...process.env, ...executable.env }, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
     const decoder = new StringDecoder("utf8"); let buffer = "";
     child.stdout.on("data", (chunk: Buffer) => {
       buffer += decoder.write(chunk);

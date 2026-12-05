@@ -4,7 +4,8 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { terminateTree } from "./process-tree.js";
 
-export type Executable = { command: string; args?: string[] };
+export type Executable = { command: string; args?: string[]; env?: Record<string, string> };
+export type HarnessRuntime = { isolated?: boolean; instructions?: string };
 export type ManagedTool = { name: string; label: string; description: string; parameters: object; loadMode: "essential" };
 export type OmpHost = {
   event(kind: string, text: string): void;
@@ -31,13 +32,14 @@ export class ManagedOmp {
   private readyResolve?: () => void;
   private readyReject?: (error: Error) => void;
   sessionFile?: string;
-  constructor(private readonly executable: Executable, private readonly cwd: string, private readonly sessions: string, private readonly host: OmpHost) {}
+  constructor(private readonly executable: Executable, private readonly cwd: string, private readonly sessions: string, private readonly host: OmpHost, private readonly runtime: HarnessRuntime = {}) {}
   async start(options: { model?: string; effort?: string; resume?: string }): Promise<void> {
     const args = [...(this.executable.args ?? []), "--mode", "rpc", "--no-ui", "--no-title", "--auto-approve", "--approval-mode", "yolo",
-      "--session-dir", this.sessions, "--append-system-prompt", managedInstructions,
+      "--session-dir", this.sessions, "--append-system-prompt", [managedInstructions, this.runtime.instructions].filter(Boolean).join("\n\n"),
+      ...(this.runtime.isolated ? ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-prewalk"] : []),
       ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["--thinking", options.effort] : []), ...(options.resume ? ["--resume", options.resume] : [])];
     const ready = new Promise<void>((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
-    const child = spawn(this.executable.command, args, { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" }) as ChildProcessWithoutNullStreams;
+    const child = spawn(this.executable.command, args, { cwd: this.cwd, env: { ...process.env, ...this.executable.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" }) as ChildProcessWithoutNullStreams;
     this.child = child;
     const decoder = new StringDecoder("utf8"); let buffer = "";
     child.stdout.on("data", (chunk: Buffer) => {

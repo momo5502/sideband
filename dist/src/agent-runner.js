@@ -20,6 +20,7 @@ const errorText = (error) => (error instanceof Error ? error.message : "Operatio
 export class AgentRunner {
     config;
     store;
+    execution;
     client;
     output = new OutputBuffer();
     agent;
@@ -51,7 +52,7 @@ export class AgentRunner {
     lastHeartbeat = 0;
     recoveryNotice = "";
     closing;
-    static async create(config) {
+    static async create(config, execution) {
         const store = await AgentStore.open(config.root, config.profile);
         try {
             const restored = config.recover ? store.get(config.id) : undefined;
@@ -59,16 +60,17 @@ export class AgentRunner {
                 throw new Error("Saved agent does not belong to this machine.");
             if (config.recover && !restored)
                 throw new Error("This agent has no saved session on this machine.");
-            return new AgentRunner(config, store, restored);
+            return new AgentRunner(config, store, restored, execution);
         }
         catch (error) {
             await store.close();
             throw error;
         }
     }
-    constructor(config, store, restored) {
+    constructor(config, store, restored, execution) {
         this.config = config;
         this.store = store;
+        this.execution = execution;
         const spec = launchSpec(config.spec);
         if (!/^[a-f0-9-]{36}$/.test(config.id))
             throw new Error("Invalid runner ID.");
@@ -190,6 +192,7 @@ export class AgentRunner {
             if (desired && desired !== this.desired && desired !== "running") {
                 this.desired = desired;
                 this.stopRequested = true;
+                this.execution?.cancel();
                 if (this.preparing)
                     terminateTree(this.preparing);
                 if (this.agent.state === "starting")
@@ -234,6 +237,7 @@ export class AgentRunner {
     command(command) {
         if (["stop", "archive"].includes(command.method)) {
             this.stopRequested = true;
+            this.execution?.cancel();
             if (this.preparing)
                 terminateTree(this.preparing);
             if (this.agent.state === "starting")
@@ -316,7 +320,11 @@ export class AgentRunner {
     }
     async launch() {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
-        if (this.agent.folder) {
+        if (this.closed || this.stopRequested)
+            return;
+        if (this.execution)
+            await this.execution.prepare();
+        else if (this.agent.folder) {
             this.workspace = await existingFolder(this.agent.folder, true);
             this.agent.folder = this.workspace;
             this.record("state", `Using existing folder: ${this.workspace}`);
@@ -331,7 +339,7 @@ export class AgentRunner {
         }
         if (this.closed || this.stopRequested)
             return;
-        if (this.agent.ref)
+        if (this.agent.ref && !this.execution)
             await this.git(["-C", "repo", "checkout", "--detach", this.agent.ref]);
         this.workspaceReady = true;
         this.agent.canResume = true;
@@ -389,7 +397,7 @@ export class AgentRunner {
         };
         const entry = this.config.entry ?? resolve(process.argv[1]);
         const sessions = join(this.directory, "sessions");
-        const driver = this.agent.harness === "pi"
+        const driver = this.execution ? this.execution.harness(host) : this.agent.harness === "pi"
             ? new ManagedTerminal(this.config.pi ?? { command: process.env.PI_BINARY ?? "pi" }, this.workspace, sessions, host, entry, undefined, undefined, { harness: "pi", headless: !this.agent.terminal })
             : this.agent.harness === "codex"
                 ? new ManagedCodex(this.config.codex ?? { command: process.env.CODEX_BIN ?? "codex" }, this.workspace, sessions, host, entry, this.agent.terminal)
@@ -433,6 +441,12 @@ export class AgentRunner {
     async action(method, params) {
         if (this.closed)
             throw new Error("Runner is closed.");
+        if (this.execution && ["stop", "resume", "archive", "dispose"].includes(method))
+            return this.execution.action(method);
+        return this.localAction(method, params);
+    }
+    /** Shared-container lifecycle is coordinated by its host controller. */
+    async localAction(method, params = {}) {
         switch (method) {
             case "rename": {
                 if (!this.renameSupport)
@@ -505,7 +519,7 @@ export class AgentRunner {
             case "archive": {
                 this.desired = "archived";
                 this.agent.archived = true;
-                await this.action("stop", {});
+                await this.localAction("stop", {});
                 await this.checkpoint("archived");
                 setTimeout(() => { void this.close(); }, 100);
                 return { archived: true, workspaceRetained: true };
@@ -524,12 +538,14 @@ export class AgentRunner {
         }
     }
     close() { return this.closing ??= this.shutdown(); }
+    cancelPreparation() { this.stopRequested = true; }
     async shutdown() {
         if (this.closed)
             return;
         this.closed = true;
         if (this.timer)
             clearInterval(this.timer);
+        this.execution?.cancel();
         ++this.roomEpoch;
         if (this.preparing)
             terminateTree(this.preparing);

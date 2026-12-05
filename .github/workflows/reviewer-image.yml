@@ -7,6 +7,10 @@ on:
       - 'dist/THIRD_PARTY_NOTICES.txt'
       - 'package.json'
       - 'scripts/test-reviewer-image.mjs'
+      - 'scripts/test-docker-review.mjs'
+      - 'src/docker-*.ts'
+      - 'test/docker-*.test.ts'
+      - 'test/fixtures/docker-harness.mjs'
       - '.github/workflows/reviewer-image.yml'
   pull_request:
     paths:
@@ -15,6 +19,10 @@ on:
       - 'dist/THIRD_PARTY_NOTICES.txt'
       - 'package.json'
       - 'scripts/test-reviewer-image.mjs'
+      - 'scripts/test-docker-review.mjs'
+      - 'src/docker-*.ts'
+      - 'test/docker-*.test.ts'
+      - 'test/fixtures/docker-harness.mjs'
       - '.github/workflows/reviewer-image.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +37,6 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/test-reviewer-image.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm run compile
+      - run: npm run test:docker-review -- --no-build

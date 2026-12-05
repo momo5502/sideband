@@ -22,7 +22,7 @@ export function modelCatalog(input) {
     return { models, at: value.at, ...(value.error ? { error: text(value.error, "model discovery error", 512) } : {}) };
 }
 export function launchSpec(input) {
-    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal"]);
+    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "review"]);
     const name = agentName(value.name);
     if (!name)
         throw new Error("Choose an agent name.");
@@ -72,6 +72,14 @@ export function launchSpec(input) {
         throw new Error("PI supports reasoning levels off through xhigh.");
     if (result.effort && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", ...(result.harness === "codex" ? ["ultra"] : [])].includes(result.effort))
         throw new Error("Invalid reasoning level.");
+    if (value.review !== undefined) {
+        const review = fields(value.review, ["pairId", "profile", "role", "peerId"]);
+        if (![review.pairId, review.peerId].every(id => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)) || !["primary", "secondary"].includes(String(review.role)) || typeof review.profile !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(review.profile))
+            throw new Error("Invalid Docker review assignment.");
+        if (result.folder || result.terminal || result.harness !== (review.role === "primary" ? "claude" : "omp"))
+            throw new Error("Docker reviews use background Claude and OMP in their shared container workspace.");
+        result.review = review;
+    }
     return result;
 }
 /** The runner owns this buffer, so worker/controller reconnects cannot lose recent output. */

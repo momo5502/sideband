@@ -16,6 +16,7 @@ export class ManagedOmp {
     cwd;
     sessions;
     host;
+    runtime;
     child;
     pending = new Map();
     nextId = 0;
@@ -24,18 +25,20 @@ export class ManagedOmp {
     readyResolve;
     readyReject;
     sessionFile;
-    constructor(executable, cwd, sessions, host) {
+    constructor(executable, cwd, sessions, host, runtime = {}) {
         this.executable = executable;
         this.cwd = cwd;
         this.sessions = sessions;
         this.host = host;
+        this.runtime = runtime;
     }
     async start(options) {
         const args = [...(this.executable.args ?? []), "--mode", "rpc", "--no-ui", "--no-title", "--auto-approve", "--approval-mode", "yolo",
-            "--session-dir", this.sessions, "--append-system-prompt", managedInstructions,
+            "--session-dir", this.sessions, "--append-system-prompt", [managedInstructions, this.runtime.instructions].filter(Boolean).join("\n\n"),
+            ...(this.runtime.isolated ? ["--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-prewalk"] : []),
             ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["--thinking", options.effort] : []), ...(options.resume ? ["--resume", options.resume] : [])];
         const ready = new Promise((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
-        const child = spawn(this.executable.command, args, { cwd: this.cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
+        const child = spawn(this.executable.command, args, { cwd: this.cwd, env: { ...process.env, ...this.executable.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32" });
         this.child = child;
         const decoder = new StringDecoder("utf8");
         let buffer = "";

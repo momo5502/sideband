@@ -24,7 +24,7 @@ async function main() {
             process.disconnect();
         return;
     }
-    if (!["server", "run", "worker", "mcp", "managed-mcp", "managed-hook", "agent-runner", "terminal-agent", "--runtime-version"].includes(command ?? "") && !selected) {
+    if (!["server", "run", "worker", "mcp", "managed-mcp", "managed-hook", "agent-runner", "docker-review-runner", "container-runtime", "terminal-agent", "--runtime-version"].includes(command ?? "") && !selected) {
         const code = await forwardRuntime(resolve(process.argv[1]), process.argv.slice(2));
         if (code !== undefined) {
             process.exitCode = code;
@@ -339,6 +339,14 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
     }
     if (command === "agent-runner") {
         await (await import("./agent-runner.js")).runAgentRunner();
+        return;
+    }
+    if (command === "docker-review-runner") {
+        await (await import("./docker-review-runner.js")).runDockerReviewRunner();
+        return;
+    }
+    if (command === "container-runtime") {
+        await (await import("./docker-container.js")).runDockerContainer();
         return;
     }
     if (command === "terminal-agent") {

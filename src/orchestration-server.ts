@@ -103,7 +103,7 @@ export class OrchestrationServer {
     });
   }
   private agent(input: unknown): ManagedAgent {
-    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "id", "machineId", "machineName", "state", "online", "createdAt", "error", "canResume", "persistent", "archived", "identityId", "roomId"]);
+    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "review", "id", "machineId", "machineName", "state", "online", "createdAt", "error", "canResume", "persistent", "archived", "identityId", "roomId"]);
     const { id, machineId, machineName, state, createdAt, error, online, canResume, persistent, archived, identityId, roomId, ...spec } = value;
     for (const flag of [persistent, archived]) if (flag !== undefined && typeof flag !== "boolean") throw new Error("Invalid persistence flag.");
     if (canResume !== undefined && typeof canResume !== "boolean") throw new Error("Invalid resume capability.");
@@ -160,7 +160,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true } } : { capabilities: { rename: true } }) };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -191,10 +191,12 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename"]);
-      if (!Object.values(args).length || Object.values(args).some(value => value !== true)) throw new Error("Invalid capability.");
+      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews"]);
+      if (!Object.values(args).length || Object.entries(args).some(([key,value]) => key!=="dockerReviews"&&value !== true)) throw new Error("Invalid capability.");
       if (args.rename) peer.rename = true;
-      if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi"); await this.save("machine", peer.id, machine); }
+      if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
+        if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id))throw new Error("Invalid Docker profile ID.");return{id:v.id,label:text(v.label,"Docker profile label",100)};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
+        await this.save("machine", peer.id, machine); }
       this.changed(); return {};
     }
     if (method === "control.models") {
@@ -311,6 +313,23 @@ export class OrchestrationServer {
       catch (error) { await this.disableRoomAccess(id); throw error; }
       return { id };
     }
+    if(method==="control.launch_review"){
+      const args=fields(params,["machineId","profile","name","room","repository","prompt","primaryModel","secondaryModel"]),machine=this.machines.get(uuid(args.machineId));
+      if(!machine?.online||!machine.dockerReviews?.some(profile=>profile.id===args.profile))throw new Error("Choose an online machine with a configured Docker review profile.");
+      const name=agentName(args.name);if(!name||name.length>50)throw new Error("Choose a review-pair name of at most 50 characters.");
+      const room=text(args.room,"review room",100),pairId=randomUUID(),primaryId=randomUUID(),secondaryId=randomUUID();
+      const agents=(["primary","secondary"] as const).map(role=>{
+        const id=role==="primary"?primaryId:secondaryId,peerId=role==="primary"?secondaryId:primaryId;
+        const spec=launchSpec({name:`${name}-${role}`,harness:role==="primary"?"claude":"omp",repository:args.repository,room,prompt:args.prompt,model:role==="primary"?args.primaryModel:args.secondaryModel,review:{pairId,profile:args.profile,role,peerId}});
+        if(!spec.repository?.startsWith("https://"))throw new Error("Docker reviews require an HTTPS repository URL.");
+        const agent:ManagedAgent={...spec,id,machineId:machine.id,machineName:machine.name,state:"preparing",online:false,createdAt:Date.now(),room,persistent:true,canResume:false};return{id,spec,agent};
+      });
+      try{
+        for(const row of agents){await this.assignRoomAccess(row.id,machine.id,room,row.agent.name);row.agent.roomId=this.roomAssignments.get(row.id)?.roomId;this.agents.set(row.id,row.agent);await this.save("agent",row.id,row.agent);}
+        this.changed();await this.dispatch(this.workers.get(machine.id),"launch_review",{pairId,ownerId:identity.id,profile:args.profile,agents:agents.map(({id,spec})=>({id,spec}))});
+      }catch(error){for(const row of agents){await this.disableRoomAccess(row.id);this.archived.add(row.id);Object.assign(row.agent,{state:"failed",online:false,archived:true,error:"Docker review launch failed; any existing volumes were preserved."});this.agents.set(row.id,row.agent);await this.save("removal",row.id,{kind:"archived",machineId:machine.id});await this.save("agent",row.id,row.agent);}this.changed();throw error;}
+      return{pairId,primaryId,secondaryId};
+    }
     if (method === "control.watch") {
       const args = fields(params, ["agentId", "after"]);
       if (!args.agentId) { this.browsers.set(socket, undefined); return { events: [], first: 1, next: 1 }; }
@@ -364,6 +383,8 @@ export class OrchestrationServer {
         this.changed(); return { renamed: true, name };
       }
       if (action === "dispose" && agent?.persistent) action = "archive";
+      if(agent?.review&&["stop","resume","archive"].includes(action))return this.reviewAction(agent,action);
+      if(agent?.review&&action==="room")throw new Error("Docker reviewers share their launch room. Launch a new pair to select another room.");
       if (agent && ["stop", "archive", "dispose"].includes(action)) await this.disableRoomAccess(id);
       if (action === "archive") {
         if (!agent?.persistent) throw new Error("Restart this agent with a persistence-enabled runner before archiving it.");
@@ -406,6 +427,33 @@ export class OrchestrationServer {
       return result;
     }
     throw new Error("Unknown orchestration operation.");
+  }
+  private async reviewAction(agent:ManagedAgent,action:string):Promise<unknown>{
+    const pair=[agent,this.agents.get(agent.review!.peerId)];
+    if(pair.some(item=>!item||item.review?.pairId!==agent.review!.pairId||item.machineId!==agent.machineId))throw new Error("Both saved reviewer records are required for pair lifecycle controls.");
+    const agents=pair as ManagedAgent[],wasArchived=agents.map(item=>!!item.archived);
+    const live=agents.map(item=>this.runners.get(item.id)).find(peer=>this.online(peer)),worker=this.workers.get(agent.machineId);
+    if(!live&&!this.online(worker))throw new Error("Bring the review machine online before changing this pair.");
+    if(action==="resume"&&agents.some(item=>!item.canResume))throw new Error("Both reviewer sessions need completed workspace setup before resuming the pair.");
+    for(const item of agents)this.resuming.add(item.id);
+    try{
+      for(const item of agents){
+        if(action==="resume"){
+          await this.assignRoomAccess(item.id,item.machineId,this.resumeRoom(item),this.roomAssignments.get(item.id)?.name??item.name);
+          this.archived.delete(item.id);item.archived=false;await this.store?.change(()=>{this.store!.remove("removal",item.id);this.store!.put("agent",item.id,item);});
+        }else{
+          await this.disableRoomAccess(item.id);
+          if(action==="archive"){this.archived.add(item.id);Object.assign(item,{archived:true,state:"stopped",online:false});await this.store?.change(()=>{this.store!.put("removal",item.id,{kind:"archived",machineId:item.machineId});this.store!.put("agent",item.id,item);});}
+        }
+      }
+      this.changed();const result=await this.dispatch(live??worker,action,live?{}:{id:agent.id});this.changed();return result;
+    }catch(error){
+      if(action==="resume")for(let index=0;index<agents.length;index++){
+        const item=agents[index]!;await this.disableRoomAccess(item.id);
+        if(wasArchived[index]&&!this.online(this.runners.get(item.id))){this.archived.add(item.id);Object.assign(item,{archived:true,online:false,state:"stopped"});await this.store?.change(()=>{this.store!.put("removal",item.id,{kind:"archived",machineId:item.machineId});this.store!.put("agent",item.id,item);});}
+      }
+      this.changed();throw error;
+    }finally{for(const item of agents)this.resuming.delete(item.id);}
   }
   async roomRenamed(roomId: string, oldName: string, name: string): Promise<void> {
     const changed: ManagedAgent[] = [];

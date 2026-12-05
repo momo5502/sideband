@@ -31,7 +31,7 @@ test("Markdown renders formatting, lists, tables, quotes, task markers, links an
     assert.equal(body.querySelector("blockquote p")?.textContent, "quoted"); assert.equal(body.querySelectorAll("table td").length, 2);
     assert.equal(body.querySelector("a")?.getAttribute("href"), "https://example.com/");
     assert.equal(body.querySelector("a")?.getAttribute("target"), "_blank"); assert.equal(body.querySelector("a")?.getAttribute("rel"), "noopener noreferrer");
-    assert.equal(body.querySelector("pre code")?.textContent, "  const x = '<script>';\n\n    x();\n"); assert.equal(body.querySelector("script"), null);
+    assert.equal(body.querySelector("pre code")?.textContent, "  const x = '<script>';\n\n    x();\n"); assert.equal(!!body.querySelector("script"), false);
   } finally { f.dom.window.close(); }
 });
 test("untrusted Markdown cannot inject HTML, scripts, images, styling, forms or executable link protocols", () => {
@@ -45,7 +45,7 @@ test("untrusted Markdown cannot inject HTML, scripts, images, styling, forms or 
       '[link](https://example.com/\"onmouseover=\"alert%281%29)', '<math><mtext><table><mglyph><style><!--</style><img title="--><img src=1 onerror=alert(1)>">',
     ]) {
       const body = f.render(attack);
-      assert.equal(body.querySelector("script,img,svg,math,iframe,form,input,style,button,object,embed"), null);
+      assert.equal(!!body.querySelector("script,img,svg,math,iframe,form,input,style,button,object,embed"), false);
       for (const element of body.querySelectorAll("*")) for (const attr of element.attributes) {
         assert.ok(!/^on|^style$|^src|^id$|^name$/i.test(attr.name));
         if (attr.name === "href") assert.ok(["https:", "http:", "mailto:"].includes(new URL(attr.value).protocol));

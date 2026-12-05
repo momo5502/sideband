@@ -36,6 +36,10 @@ credentials are included. Shell entrypoints use LF on Windows too.
 npm run test:reviewer-image
 # Repeat the smoke without rebuilding:
 npm run test:reviewer-image -- --no-build
+# Host-side launch/room bridge/stop/archive/resume tests (fake harnesses and credentials):
+npm ci --ignore-scripts
+npm run compile
+npm run test:docker-review
 ```
 
 The test builds `sideband-reviewer:test`, then runs without external networking, real
@@ -109,25 +113,146 @@ requirement for every kernel build. The tiny smoke uses a 1 GiB heap under its
 4 GiB container limit. Bound analysis time/resources in the trusted launcher;
 `--max-runtime 0` in the examples lets an explicitly started import/server keep running.
 
-## Boundary and launcher contract
+## Launch from the web panel
 
-**This is an image, not the Docker launch integration or a complete sandbox policy.**
-The web interface still launches host processes. Future trusted host controllers must:
+Build the image above on the worker machine; Sideband never pulls an arbitrary
+image supplied by the browser. Restart the worker after creating
+`docker-reviews.json` in its workspace root (by default `~/.sideband/workspaces`,
+or the directory passed to `worker --directory` / `server --worker-directory`).
+Only profile IDs and labels are advertised to the server.
 
-- Start each reviewer as non-root with read-only system files, resource limits and
-  no Docker socket, host home, host PID namespace or unrelated mounts.
-- Supply separate harness state and writable scratch for each reviewer, plus one shared
-  checkout prepared by primary at the announced commit and one shared analysis cache.
-  Coordinate checkout changes with both reviewers; secondary does not fetch or switch it. Never
-  bake tokens into a build argument, image layer or the PR checkout. Supply only
-  room-scoped Sideband access and the reviewer's signing key, never the worker's
-  administrator profile. The Sideband worker and runner stay outside the container.
-- Supply trusted harness configuration that prevents automatic project hooks, MCP
-  servers, plugins and extensions from executing. The bundled Sideband CLI/extensions
-  are available under `/opt/sideband/dist`; the image does not auto-install or
-  activate plugins. Keep PR configuration files available as review evidence.
-- Enforce network destinations outside the reviewer. Image environment variables
-  and Docker's default network do not enforce an egress policy.
+Example for a Windows worker running Docker's Linux engine:
+
+```json
+{
+  "profiles": [{
+    "id": "sogen",
+    "label": "Sogen reviewers",
+    "image": "sideband-reviewer:local",
+    "workflowFile": "C:/review-config/sogen-review-workflow.md",
+    "claudeTokenFile": "C:/review-secrets/claude-token.txt",
+    "ompAuthFile": "C:/review-secrets/omp-auth.json",
+    "primaryGithubTokenFile": "C:/review-secrets/github-write.txt",
+    "secondaryGithubTokenFile": "C:/review-secrets/github-read.txt",
+    "memoryMiB": 12288,
+    "cpus": 4
+  }]
+}
+```
+
+Use absolute local paths on Linux/macOS too. Protect those files with your OS's
+file permissions; never commit them or put them in the image/build context.
+Generate a dedicated Claude Code token with `claude setup-token`, and save just
+the token in `claudeTokenFile`. Export the OMP account you want the reviewer to use
+with `omp auth export > omp-auth.json`; that export is a secret, not a settings file.
+The worker reads only these explicitly configured files at launch/resume. It does
+not inspect your interactive harness login stores. Optional GitHub files each hold
+one dedicated token: restrict primary to the review repository's necessary PR/issue
+write permissions, and secondary to read access. Omit those fields if not needed.
+Never paste credentials into Sideband chat or browser forms.
+
+Keep the trusted workflow outside the repository being reviewed. Its text is
+snapshotted at first launch, alongside the image's immutable ID, and reused on
+resume. The image must carry `io.sideband.reviewer.protocol=2`; rebuild older image
+tags after updating Sideband. Existing pairs retain their original image, workflow
+and named volumes. Launch a new pair to adopt a different workflow/image.
+Keep the original image available for old pairs. Moving a credential database
+between OMP image versions is unsupported: re-export auth into a fresh pair instead
+of bypassing a schema mismatch.
+
+In **Agents → New agent**, choose **Docker review pair**, then machine, profile,
+pair name, HTTPS repository and room. Optional model fields use each harness's
+native selector; empty means the clean-install harness default. This creates `NAME-primary`
+(Claude Code) and `NAME-secondary` (OMP). Both have individual output, prompt,
+interrupt and rename controls. Enter an explicit OMP `provider/model` matching the
+exported account: the fresh home does not inherit your interactive model settings.
+**Stop, Resume and Archive apply to both.** The worker
+and independent pair controller stay on the host; restarting the worker does not
+stop a running pair. Archive stops the container and preserves its data. Resume
+reopens native sessions with the same room identities. Missing storage fails
+without recreating empty volumes or silently replacing the saved conversation.
+
+Container paths:
+
+| Path | Purpose |
+| --- | --- |
+| `/workspace/repo` | One shared checkout; only primary fetches/switches it |
+| `/state/AGENT_ID/sessions` | Native saved sessions and managed room-tool bootstrap |
+| `/state/AGENT_ID/scratch` | Per-reviewer scratch |
+| `/analysis` | Shared binaries, PDBs and Ghidra projects |
+| `/tmp/sideband-home/AGENT_ID` | Fresh harness home/configuration on each container start |
+
+Harness startup uses the trusted temporary home, not the PR directory. The trusted
+instructions point commands at `/workspace/repo`. Claude uses user settings only,
+strict managed MCP configuration and disabled auto-memory; OMP disables automatic
+extensions, skills, rules, context files and language servers. Persistent Git configs
+are reset at startup, including submodules; primary may need
+`git submodule sync --recursive` before updating them. Only ordinary Git clones are
+supported, not linked worktrees, custom object formats, nested independent repositories or
+administrator-supplied partial-clone config. Submodule gitfiles must point to
+their sanitized metadata under the shared `.git/modules` directory.
+Git hooks and fsmonitor are disabled through environment overrides as well, and
+implicit bare-repository discovery is disabled with `safe.bareRepository=explicit`.
+OMP's credential database survives token refresh, but its settings, cache and
+model/command metadata are cleared at every start and
+unexpected persisted tables fail closed. The build records the pinned native
+OMP schema using fake credentials and no model calls. Runtime validation checks
+tables, indexes, views and trigger definitions against that read-only snapshot,
+so a planted or replaced trigger cannot restore discarded settings. Other OMP
+configuration is discarded.
+
+The launcher does not yet start/import a particular Ghidra program automatically.
+Primary runs the shared-analysis commands above when the workflow needs a binary;
+both can query the SQL HTTP interface with their shell tools. The MCP server is
+available for an explicitly configured analysis client, but is not auto-registered
+in these isolated harnesses. Pause both reviewers before changing the checkout or
+restarting analysis. Secondary verifies the announced head/base before reviewing
+and before agreement. Those review rules are instructions, not filesystem isolation.
+
+## Isolation and remaining trust
+
+The launcher uses `--network none`, non-root UID/GID 1000, read-only system files,
+no-new-privileges, all capabilities dropped, a 512-process limit, profile CPU/memory
+limits and three named Docker volumes. It publishes no ports and mounts no host
+paths or Docker socket. It rechecks these settings when resuming an existing
+container. The Docker daemon, worker and host controller remain trusted.
+
+Only four assigned-room tools cross the host bridge: status, members, history and
+send. **No Sideband password or private signing key enters the container.** The
+host runner owns room membership; reviewers cannot list other rooms, browse
+machines, launch agents or call administration methods. This backend therefore
+does not need to put even a scoped Sideband credential inside the container.
+
+HTTPS travels through a loopback CONNECT proxy over Docker's attached stdio. The
+host permits only exact configured public hostnames on port 443, checks all DNS
+results, connects to the checked address, and requires matching TLS SNI (no ECH).
+TLS is not terminated or decrypted. Defaults allow Anthropic, OpenAI authentication/
+inference, GitHub and Microsoft's symbol service. A `domains` array in the profile
+**replaces** those defaults; wildcards, IP literals and private addresses are rejected.
+Connections, framing, buffering and request rates are bounded.
+
+Microsoft symbol downloads were verified to redirect from `msdl.microsoft.com` to
+`vsblobprodscussu5shard55.blob.core.windows.net`, which is included. Other files may
+use other shards. Those fail closed: inspect the public symbol URL's redirect on
+the trusted host and add the exact Microsoft destination to `domains`; don't open
+all of Azure Blob storage. Keep every other required default host in that array.
+
+This limits destinations, not information disclosure through allowed services.
+GitHub comments and model requests can carry data out; encrypted HTTP routing on
+an allowed CDN is not inspected. A compromised reviewer can read model/GitHub
+tokens, alter the shared checkout, tamper with saved transcripts and saved analysis,
+and influence its peer. Resume explicitly trusts that saved history. Reopening
+a Ghidra project discards unsaved annotations but cannot detect on-disk tampering;
+re-import verified binaries for decisive checks after a suspected compromise.
+Use a new pair for a fresh session/trust boundary. This is the accepted shared
+reviewer boundary, not isolation between the two models.
+
+Volumes have no disk quota: monitor Docker storage as well as CPU/RAM. Stop/archive
+never deletes them. Names are `sideband-review-PAIR_ID-{work,state,analysis}`; remove
+them explicitly only when you intend to discard that pair's checkout, history and
+analysis. A lost host controller closes the transport; the container also has a
+heartbeat watchdog. Host agents with broader privileges should not share reviewer
+rooms.
 
 Claude's subprocess scrub and inner shell sandbox are **not enabled by default**.
 On the tested Docker Desktop configuration, namespace creation is denied and
@@ -135,8 +260,8 @@ enabling `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` makes Bash fail. The smoke probes 
 real bubblewrap namespace creation and the scrub's actual Bash behavior and reports
 the result. Runtime model tokens remain potentially readable, as accepted in the
 reviewer design. Do not silently fall back to weaker sandboxing or add `--privileged`
-to make it work. Configuring and testing the actual harness sandbox remains part of
-the launcher work.
+to make it work. The enforced boundary here is Docker plus the host-side bridge,
+not an inner per-folder shell sandbox.
 
 The runtime flags in the smoke enforce its read-only/resource/network restrictions;
 the Dockerfile alone cannot require those flags. The launcher must apply them too.

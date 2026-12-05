@@ -14,19 +14,21 @@ export class ManagedClaude {
     host;
     entry;
     configuration;
+    runtime;
     sessionFile;
     process;
     tools;
     streamed = new Set();
     stopping = false;
     closing;
-    constructor(executable, cwd, directory, host, entry, configuration = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")) {
+    constructor(executable, cwd, directory, host, entry, configuration = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), runtime = {}) {
         this.executable = executable;
         this.cwd = cwd;
         this.directory = directory;
         this.host = host;
         this.entry = entry;
         this.configuration = configuration;
+        this.runtime = runtime;
         this.process = new HarnessProcess(host, "claude", frame => this.frame(frame));
         this.tools = new ManagedRoomTools(host, join(directory, "room-tools.json"));
     }
@@ -37,9 +39,12 @@ export class ManagedClaude {
         if (!/^[a-f0-9-]{36}$/.test(this.sessionFile))
             throw new Error("Invalid Claude session ID.");
         const resume = !!options.resume && await hasClaudeSession(this.sessionFile, this.cwd, this.configuration);
+        if (options.resume && this.runtime.isolated && !resume)
+            throw new Error("The saved Claude transcript is missing from this review's state volume.");
         const mcp = { mcpServers: { sideband_managed: { command: process.execPath, args: [this.entry, "managed-mcp", this.tools.path] } } };
         this.process.start(this.executable, ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages",
-            "--dangerously-skip-permissions", "--append-system-prompt", managedInstructions, "--mcp-config", JSON.stringify(mcp),
+            "--dangerously-skip-permissions", "--append-system-prompt", [managedInstructions, this.runtime.instructions].filter(Boolean).join("\n\n"), "--mcp-config", JSON.stringify(mcp),
+            ...(this.runtime.isolated ? ["--setting-sources", "user", "--strict-mcp-config"] : []),
             "--settings", JSON.stringify({ enabledPlugins: { "sideband@sideband": false } }), ...(resume ? ["--resume", this.sessionFile] : ["--session-id", this.sessionFile]),
             ...(options.model ? ["--model", options.model] : []), ...(options.effort ? ["--effort", options.effort] : [])], this.cwd);
         await this.process.request("initialize", {});

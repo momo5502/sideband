@@ -4,10 +4,13 @@ import type { BuildInfo, LocalUpdate, FleetUpdates } from "./update-types.js";
 export type HarnessModel = { id: string; label: string; efforts?: string[]; defaultEffort?: string; isDefault?: boolean };
 export type ModelCatalog = { models: HarnessModel[]; at: number; error?: string };
 export type FolderListing = { path: string; parent: string | null; roots: string[]; entries: { name: string; path: string }[]; next?: string; partial?: boolean };
-export type Machine = { id: string; name: string; platform: string; harnesses: string[]; online: boolean; folders?: boolean; persistent?: boolean; rename?: boolean; terminal?: "window" | "tmux" | "none"; build?: BuildInfo; updater?: boolean; update?: LocalUpdate; models?: Partial<Record<HarnessName, ModelCatalog>> };
+export type DockerReviewProfile = { id: string; label: string };
+export type ReviewAgent = { pairId: string; profile: string; role: "primary" | "secondary"; peerId: string };
+export type Machine = { id: string; name: string; platform: string; harnesses: string[]; online: boolean; folders?: boolean; persistent?: boolean; rename?: boolean; dockerReviews?: DockerReviewProfile[]; terminal?: "window" | "tmux" | "none"; build?: BuildInfo; updater?: boolean; update?: LocalUpdate; models?: Partial<Record<HarnessName, ModelCatalog>> };
 export type AgentState = "preparing" | "starting" | "idle" | "busy" | "stopped" | "failed" | "running";
 export type HarnessName = "omp" | "codex" | "claude" | "pi";
-export type LaunchSpec = { name: string; harness: HarnessName; repository?: string; folder?: string; ref?: string; model?: string; effort?: string; room?: string; prompt?: string; terminal?: boolean };
+export type LaunchSpec = { name: string; harness: HarnessName; repository?: string; folder?: string; ref?: string; model?: string; effort?: string; room?: string; prompt?: string; terminal?: boolean; review?: ReviewAgent };
+export type ReviewLaunch = { machineId: string; profile: string; name: string; room: string; repository: string; prompt?: string; primaryModel?: string; secondaryModel?: string };
 export type ManagedAgent = LaunchSpec & { id: string; machineId: string; machineName: string; state: AgentState; online: boolean; createdAt: number; room: string; roomId?: string; error?: string; canResume?: boolean; canRename?: boolean; identityId?: string; persistent?: boolean; archived?: boolean; external?: { pid: number; workspace?: string; interactive?: boolean } };
 export type DiscoveredSession = { key: string; harness: HarnessName; name: string; pid: number; createdAt: number; workspace?: string; interactive?: boolean; canRename?: boolean; identityId?: string };
 export type OutputEvent = { seq: number; at: number; kind: string; text: string };
@@ -33,7 +36,7 @@ export function modelCatalog(input: unknown): ModelCatalog {
 }
 
 export function launchSpec(input: unknown): LaunchSpec {
-  const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal"]);
+  const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "review"]);
   const name = agentName(value.name); if (!name) throw new Error("Choose an agent name.");
   if (!["omp", "codex", "claude", "pi"].includes(value.harness as string)) throw new Error("Choose OMP, Codex, Claude or PI.");
   const repository = value.repository === undefined || value.repository === "" ? undefined : text(value.repository, "repository URL", 2048).trim() || undefined;
@@ -64,6 +67,12 @@ export function launchSpec(input: unknown): LaunchSpec {
   if (result.ref && !repository) throw new Error("A repository is required when specifying a branch or ref.");
   if (result.harness === "pi" && result.effort && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(result.effort)) throw new Error("PI supports reasoning levels off through xhigh.");
   if (result.effort && !["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto", ...(result.harness === "codex" ? ["ultra"] : [])].includes(result.effort)) throw new Error("Invalid reasoning level.");
+  if (value.review !== undefined) {
+    const review = fields(value.review, ["pairId", "profile", "role", "peerId"]);
+    if (![review.pairId, review.peerId].every(id => typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)) || !["primary", "secondary"].includes(String(review.role)) || typeof review.profile !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(review.profile)) throw new Error("Invalid Docker review assignment.");
+    if (result.folder || result.terminal || result.harness !== (review.role === "primary" ? "claude" : "omp")) throw new Error("Docker reviews use background Claude and OMP in their shared container workspace.");
+    result.review = review as ReviewAgent;
+  }
   return result;
 }
 

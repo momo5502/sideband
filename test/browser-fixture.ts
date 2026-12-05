@@ -8,6 +8,8 @@ export async function until(check: () => boolean | Promise<boolean>, message = "
   const deadline = Date.now() + testTimeout(8000);
   while (!await check()) { if (Date.now() > deadline) throw new Error(message); await new Promise(resolve => setTimeout(resolve, 10)); }
 }
+// Compare DOM presence as a boolean, never a DOM object against null. On failure
+// Node's assertion diff can expand the entire JSDOM graph and exhaust system RAM.
 export type SavedBrowserState = { login?: string | null; identity?: string | null; rooms?: string | null };
 export async function browserPage(server: RoomServer, options: { mobile?: boolean; saved?: SavedBrowserState; notification?: "default" | "denied" | "insecure" | "unavailable" | "throws"; onOpen?: (window: JSDOM["window"]) => void } = {}) {
   const errors: Error[] = [], sockets = new Set<WebSocket>(); let permission: NotificationPermission = options.notification === "denied" ? "denied" : options.notification === "throws" ? "granted" : "default";

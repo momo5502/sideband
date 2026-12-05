@@ -23,7 +23,9 @@ test("authenticated web Updates checks, starts and displays per-worker plugin re
   const workerUpdater = new RuntimeUpdater("worker", entry, join(directory, "worker"), async () => {
     order.push("worker"); worker.machine.build = { version: "99.0.0", commit: target };
     workerUpdater.state = { ...workerUpdater.state, phase: "done", message: "Runtime updated; some plugins need attention." };
-    await worker.client.request("control.worker", { machine: { ...worker.machine, update: workerUpdater.state } });
+    // Optional Docker profiles are advertised through control.features, outside registration.
+    const { dockerReviews: _reviews, ...registration } = worker.machine;
+    await worker.client.request("control.worker", { machine: { ...registration, update: workerUpdater.state } });
   }, undefined, async () => ({ entry, build: { version: "99.0.0", commit: target } }), async (_run, progress) => {
     const plugins = [{ harness: "codex" as const, state: "failed" as const, message: "SSH unavailable" }]; progress?.(plugins); return plugins;
   });
@@ -58,7 +60,7 @@ test("browser update controls reject extra parameters and show one-time bootstra
   try {
     await page.login(); await page.settings(); page.click(page.button("Updates", "tab"));
     await until(() => !!page.doc.querySelector("#updates-panel")); assert.match(page.get("#updates-panel").textContent!, /manually.*once/);
-    assert.equal(page.doc.querySelector("#updates-install"), null);
+    assert.equal(!!page.doc.querySelector("#updates-install"), false);
   } finally { await page.close(); await server.close(); }
 });
 

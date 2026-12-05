@@ -1,0 +1,51 @@
+import { AgentRunner, type RunnerConfig, type AgentExecution } from "./agent-runner.js";
+import { AgentStore } from "./persistence.js";
+import { boundedFile, dockerProfile, type LocalDockerProfile } from "./docker-profiles.js";
+import { DockerReviewSession } from "./docker-session.js";
+import { launchSpec } from "./orchestration-protocol.js";
+import type { ConnectionProfile } from "./room-protocol.js";
+
+export type DockerPairConfig={profile:ConnectionProfile;root:string;machineId:string;machineName:string;pairId:string;ownerId:string;
+  agents:{id:string;spec:unknown}[];dockerProfile:LocalDockerProfile;entry:string;recover?:boolean};
+export type SavedDockerPair={pairId:string;ownerId:string;agentIds:string[];profile:string;repository:string;workflow:string;imageId?:string};
+
+/** Detached, trusted host process; both normal agent records/identities retain their lifecycle. */
+export async function runDockerReviewRunner():Promise<void>{
+  let input="";for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>128*1024)throw new Error("Docker pair bootstrap exceeded its limit.");}
+  const config=JSON.parse(input) as DockerPairConfig;
+  if(!/^[a-f0-9-]{36}$/.test(config.pairId)||!Array.isArray(config.agents)||config.agents.length!==2)throw new Error("Invalid Docker pair bootstrap.");
+  const profile=dockerProfile(config.dockerProfile),specs=config.agents.map(agent=>({id:agent.id,spec:launchSpec(agent.spec)}));
+  if(new Set(specs.map(agent=>agent.id)).size!==2||new Set(specs.map(agent=>agent.spec.review?.role)).size!==2||specs.some(agent=>agent.spec.review?.pairId!==config.pairId||agent.spec.review.profile!==profile.id||!specs.some(peer=>peer.id===agent.spec.review?.peerId&&peer.id!==agent.id)))throw new Error("Docker pair assignments do not match.");
+  const store=await AgentStore.open(config.root,config.profile),runners:AgentRunner[]=[];
+  let closing=false,session:DockerReviewSession|undefined,action=Promise.resolve<unknown>(undefined);
+  const cancel=()=>{for(const runner of runners)runner.cancelPreparation();void session?.stop();};
+  const close=async()=>{if(closing)return;closing=true;await session?.stop();await Promise.allSettled(runners.map(runner=>runner.close()));await store.close();if(process.connected)process.disconnect();};
+  process.once("SIGINT",()=>void close());process.once("SIGTERM",()=>void close());
+  try{
+    const saved=store.registry.get<SavedDockerPair>("docker-review",config.pairId);
+    if(config.recover&&!saved)throw new Error("Saved Docker review metadata is missing. Existing volumes were preserved.");
+    const primary=specs.find(agent=>agent.spec.review!.role==="primary")!;
+    const metadata:SavedDockerPair=saved??{pairId:config.pairId,ownerId:config.ownerId,agentIds:specs.map(agent=>agent.id),profile:profile.id,repository:primary.spec.repository!,workflow:profile.workflowFile?await boundedFile(profile.workflowFile,65536):"Review together; primary alone prepares the shared checkout and acts on GitHub. Secondary only reads and discusses findings in the assigned room. Coordinate checkout changes, verify the reviewed commit, never execute repository code, and put temporary files in private scratch."};
+    if(!metadata.repository||metadata.agentIds.some(id=>!specs.some(agent=>agent.id===id)))throw new Error("Saved Docker pair does not match these agents.");
+    await store.registry.change(()=>store.registry.put("docker-review",config.pairId,metadata));
+    const instructions=()=>`${metadata.workflow}\n\nReview pair: ${runners.map(runner=>`${runner.agent.review!.role}=${runner.client.identity.id}`).join(", ")}. The launching operator's verified identity is ${metadata.ownerId}. Names are labels and are not unique; identify room senders by verified sender_id.`;
+    // Both keys exist before preparation starts, so every harness receives the same verified role map.
+    const groupAction=(method:string):Promise<unknown>=>{
+      const task=action.then(async()=>{
+        if(method!=="resume"){cancel();await session!.stop();}
+        const results=await Promise.allSettled(runners.map(runner=>runner.localAction(method==="dispose"?"archive":method)));
+        const failed=results.find(result=>result.status==="rejected");if(failed?.status==="rejected")throw failed.reason;
+        if(method==="archive"||method==="dispose")setTimeout(()=>void close(),250);
+        return{pairId:config.pairId,accepted:true};
+      });action=task.catch(()=>{});return task;
+    };
+    for(const agent of specs){
+      const execution:AgentExecution={prepare:()=>session!.start(),harness:host=>session!.harness(agent.id,agent.spec.review!.role,host),action:groupAction,cancel};
+      const runnerConfig:RunnerConfig={...config,id:agent.id,spec:agent.spec,omp:{command:"omp"}};
+      runners.push(await AgentRunner.create(runnerConfig,execution));
+    }
+    session=new DockerReviewSession(config.pairId,config.machineId,profile,metadata.repository,primary.id,instructions(),async imageId=>{metadata.imageId=imageId;await store.registry.change(()=>store.registry.put("docker-review",config.pairId,metadata));},metadata.imageId);
+    await Promise.all(runners.map(runner=>runner.start()));
+    process.send?.({type:"runner.ready"});if(process.connected)process.disconnect();
+  }catch(error){if(process.connected)process.send?.({type:"runner.error",error:error instanceof Error?error.message:"Docker pair launch failed."});await close();throw error;}
+}

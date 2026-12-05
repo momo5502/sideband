@@ -18,7 +18,7 @@ async function main(): Promise<void> {
   delete process.env.SIDEBAND_SUPERVISED; delete process.env.SIDEBAND_RUNTIME_SELECTED;
   const embedded = command === "worker" && process.argv.includes("--embedded") ? await requestWorkerBootstrap() : undefined;
   if (["server", "run", "worker"].includes(command ?? "") && !supervised) { process.exitCode = await supervise(resolve(process.argv[1]!), process.argv.slice(2), stateDirectory, embedded); if (embedded && process.connected) process.disconnect(); return; }
-  if (!["server", "run", "worker", "mcp", "managed-mcp", "managed-hook", "agent-runner", "terminal-agent", "--runtime-version"].includes(command ?? "") && !selected) {
+  if (!["server", "run", "worker", "mcp", "managed-mcp", "managed-hook", "agent-runner", "docker-review-runner", "container-runtime", "terminal-agent", "--runtime-version"].includes(command ?? "") && !selected) {
     const code = await forwardRuntime(resolve(process.argv[1]!), process.argv.slice(2)); if (code !== undefined) { process.exitCode = code; return; }
   }
   if (command === "--version" || command === "version" || command === "--runtime-version") { const info = buildInfo(process.argv[1]!); console.log(`sideband ${info.version}${info.commit ? ` ${info.commit}` : ""}`); return; }
@@ -215,6 +215,8 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
   if (command === "managed-hook") { if (process.argv.length !== 4) throw new Error("Invalid managed hook launch."); await (await import("./managed-room-tools.js")).runManagedHook(process.argv[3]!); return; }
   if (command === "managed-mcp") { if (process.argv.length !== 4) throw new Error("Invalid managed MCP launch."); await (await import("./managed-room-tools.js")).runManagedMcp(process.argv[3]!); return; }
   if (command === "agent-runner") { await (await import("./agent-runner.js")).runAgentRunner(); return; }
+  if (command === "docker-review-runner") { await (await import("./docker-review-runner.js")).runDockerReviewRunner(); return; }
+  if (command === "container-runtime") { await (await import("./docker-container.js")).runDockerContainer(); return; }
   if (command === "terminal-agent") { if (process.argv.length !== 4) throw new Error("Invalid private terminal launch."); await (await import("./managed-terminal.js")).runTerminalAgent(process.argv[3]!); return; }
   if (command === "login") {
     const { values, positionals } = parseArgs({ args: process.argv.slice(3), allowPositionals: true,

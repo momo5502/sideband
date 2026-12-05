@@ -27,7 +27,7 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} room-
     assert.equal(p.get("#room-menu").querySelectorAll("[data-agent-id]").length, 0, "no agent names crowd room navigation");
     assert.ok(p.get("#room-list").compareDocumentPosition(p.get("#agents-open")) & p.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.doesNotMatch(p.get("#room-menu").textContent!, /PI review|saved-session|build-agent/);
-    await p.agents(); assert.equal(p.doc.querySelector("#navigation-dialog"), null);
+    await p.agents(); assert.equal(!!p.doc.querySelector("#navigation-dialog"), false);
     await until(() => p.doc.querySelectorAll("#agent-list [data-agent-id]").length === 27);
     assert.equal(p.doc.title, "Agents \u2014 Sideband");
     assert.equal(p.get<HTMLDetailsElement>("#archived-agents").open, false);

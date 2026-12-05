@@ -10,10 +10,12 @@
 !containers/reviewer/analysis-fixture.c
 !containers/reviewer/analysis-smoke.mjs
 !containers/reviewer/ghidrasql
+!containers/reviewer/reviewer-askpass
 !containers/reviewer/versions.json
 !containers/reviewer/sideband
 !containers/reviewer/entrypoint
 !containers/reviewer/smoke.mjs
+!containers/reviewer/omp-schema.mjs
 !containers/reviewer/claude-shell-smoke.mjs
 !dist/
 !dist/sideband.cjs

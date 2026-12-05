@@ -419,6 +419,10 @@ export class BrowserWorkspace {
     if (!this.state.control.agents.some(agent => agent.id === result.id)) this.update({ control: { ...this.state.control, agents: [...this.state.control.agents, pending] } });
     await this.selectAgent(result.id); await this.refreshControl(); return result;
   }
+  async launchReview(spec:import("./orchestration-protocol.js").ReviewLaunch){
+    const result=await this.requireClient().request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",spec);
+    await this.refreshControl();await this.selectAgent(result.primaryId);return result;
+  }
   async action(id: string, action: string, params: Record<string, unknown> = {}) {
     const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
     await this.refreshControl();

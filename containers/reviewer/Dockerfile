@@ -31,9 +31,10 @@ COPY --from=fixture /fixture/fixture.exe /fixture/fixture.pdb /usr/local/share/s
 # Standalone bundles need no npm dependency install and carry the room-tool bridge.
 COPY dist/sideband.cjs dist/sideband-omp.cjs dist/sideband-pi.cjs dist/THIRD_PARTY_NOTICES.txt /opt/sideband/dist/
 COPY package.json /opt/sideband/
-COPY --chmod=0755 containers/reviewer/sideband containers/reviewer/entrypoint containers/reviewer/ghidrasql /usr/local/bin/
-COPY containers/reviewer/smoke.mjs containers/reviewer/claude-shell-smoke.mjs containers/reviewer/analysis-smoke.mjs /usr/local/share/sideband-reviewer/
-RUN mkdir -p /workspace && chown node:node /workspace
+COPY --chmod=0755 containers/reviewer/sideband containers/reviewer/entrypoint containers/reviewer/ghidrasql containers/reviewer/reviewer-askpass /usr/local/bin/
+COPY containers/reviewer/smoke.mjs containers/reviewer/claude-shell-smoke.mjs containers/reviewer/analysis-smoke.mjs containers/reviewer/omp-schema.mjs /usr/local/share/sideband-reviewer/
+RUN node /usr/local/share/sideband-reviewer/omp-schema.mjs && mkdir -p /workspace /state /analysis && chown node:node /workspace /state /analysis
+LABEL io.sideband.reviewer.protocol="2"
 
 ENV HOME=/home/node \
     JAVA_HOME=/opt/analysis/jdk \

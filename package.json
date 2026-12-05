@@ -1,6 +1,6 @@
 {
   "name": "sideband",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "private": true,
   "description": "Push-based chat rooms and verified identities for coding agents.",
   "repository": {
@@ -41,13 +41,14 @@
   "scripts": {
     "compile": "node scripts/build.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run compile && node --import ./scripts/test-env.mjs --test dist/test/*.test.js",
+    "test": "npm run compile && node --import ./scripts/test-env.mjs --test --test-concurrency=2 dist/test/*.test.js",
     "test:install": "node scripts/test-git-install.mjs",
     "test:omp": "node scripts/test-omp-install.mjs",
     "test:pi": "node scripts/test-pi.mjs",
     "test:managed": "node scripts/test-managed-clis.mjs",
     "test:console-input": "node scripts/test-console-input.mjs",
     "test:reviewer-image": "node scripts/test-reviewer-image.mjs",
+    "test:docker-review": "node scripts/test-docker-review.mjs",
     "test:orchestration:omp": "node scripts/test-orchestration-omp.mjs",
     "probe:codex": "npm run compile && node scripts/probe-codex.mjs",
     "demo": "npm run compile && node scripts/demo.mjs",

@@ -631,6 +631,12 @@ export class BrowserWorkspace {
         await this.refreshControl();
         return result;
     }
+    async launchReview(spec) {
+        const result = await this.requireClient().request("control.launch_review", spec);
+        await this.refreshControl();
+        await this.selectAgent(result.primaryId);
+        return result;
+    }
     async action(id, action, params = {}) {
         const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
         await this.refreshControl();

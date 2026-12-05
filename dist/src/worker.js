@@ -16,6 +16,8 @@ import { ModelDiscovery } from "./model-discovery.js";
 import { browseFolders, existingFolder } from "./worker-folders.js";
 import { presenceKey, readPluginPresence } from "./plugin-presence.js";
 import { requestPlugin } from "./plugin-control.js";
+import { loadDockerProfiles, reviewRepository } from "./docker-profiles.js";
+import { dockerCommand, inspectReviewImage } from "./docker-session.js";
 export class Worker {
     options;
     models;
@@ -25,6 +27,8 @@ export class Worker {
     discoverySupport = false;
     discoveryControl = false;
     roomCredentialSupport = false;
+    dockerSupport = false;
+    dockerProfiles = new Map();
     discovering;
     client;
     machine;
@@ -67,7 +71,9 @@ export class Worker {
             this.discoverySupport = false;
             this.discoveryControl = false;
             this.roomCredentialSupport = false;
-            let machine = { ...this.machine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
+            this.dockerSupport = false;
+            const { dockerReviews: _reviews, ...baseMachine } = this.machine;
+            let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
                 const response = await this.client.request("control.worker", { machine });
                 this.modelSupport = response.capabilities?.models === true;
@@ -77,6 +83,7 @@ export class Worker {
                 this.discoveryControl = response.capabilities?.discoveryControl === true;
                 this.renameSupport = response.capabilities?.rename === true;
                 this.roomCredentialSupport = response.capabilities?.roomCredentials === true;
+                this.dockerSupport = response.capabilities?.dockerReviews === true;
             }
             catch (original) {
                 let error = original;
@@ -114,8 +121,8 @@ export class Worker {
             if (this.modelSupport)
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
-            if (this.folderSupport || this.piSupport || this.renameSupport)
-                void this.client.request("control.features", { ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+            if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.machine.dockerReviews ?? [] } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -212,6 +219,27 @@ export class Worker {
             }
         }));
         this.machine.harnesses = detected.filter(name => name !== undefined);
+        try {
+            const profiles = await loadDockerProfiles(this.options.dockerProfiles ?? join(this.root, "docker-reviews.json"));
+            if (profiles.length) {
+                if ((await dockerCommand(["info", "--format", "{{.OSType}}"], this.probes.signal)).trim() !== "linux")
+                    throw new Error("Docker reviews require the Linux container engine.");
+                for (const profile of profiles) {
+                    try {
+                        await inspectReviewImage(profile.image, this.probes.signal);
+                        this.dockerProfiles.set(profile.id, profile);
+                    }
+                    catch (error) {
+                        this.options.onError?.(error);
+                    }
+                }
+            }
+        }
+        catch (error) {
+            if (!this.closing)
+                this.options.onError?.(error);
+        }
+        this.machine.dockerReviews = [...this.dockerProfiles.values()].map(({ id, label }) => ({ id, label }));
         this.machine.terminal = terminalLauncher()?.kind ?? "none";
         if (this.closing)
             return;
@@ -229,7 +257,7 @@ export class Worker {
             throw new Error("Invalid saved agent ID.");
         const workspace = record.agent.folder ?? join(this.root, record.agent.id, record.agent.repository ? "repo" : "workspace");
         let folderError = "";
-        const present = record.agent.folder ? await existingFolder(workspace, true).then(() => true, error => { folderError = error.message; return false; }) : await stat(workspace).then(info => info.isDirectory(), () => false);
+        const present = record.agent.review ? !!this.store.registry.get("docker-review", record.agent.review.pairId) : record.agent.folder ? await existingFolder(workspace, true).then(() => true, error => { folderError = error.message; return false; }) : await stat(workspace).then(info => info.isDirectory(), () => false);
         const live = await this.store.live(record.agent.id);
         return { ...record.agent, machineId: this.machine.id, machineName: this.machine.name, online: false, persistent: true, archived: record.desired === "archived",
             state: !present && record.workspaceReady ? "failed" : record.desired !== "running" || !live ? "stopped" : record.agent.state,
@@ -304,6 +332,8 @@ export class Worker {
             let record = this.store.get(id);
             if (!record)
                 throw new Error("No saved session exists for this agent on this machine.");
+            if (record.agent.review)
+                return this.resumeReview(record);
             const agent = await this.savedAgent(record);
             if (!agent.canResume)
                 throw new Error(agent.error ?? "This agent has no completed workspace to resume.");
@@ -334,6 +364,28 @@ export class Worker {
     }
     async command(command) {
         try {
+            if (command.method === "launch_review") {
+                if (!this.dockerSupport)
+                    throw new Error("Update the server before launching Docker reviews.");
+                const { pairId, ownerId, agents, profile: profileId } = command.params;
+                if (typeof pairId !== "string" || !/^[a-f0-9-]{36}$/.test(pairId) || typeof ownerId !== "string" || !Array.isArray(agents) || agents.length !== 2 || Object.keys(command.params).some(key => !["pairId", "ownerId", "agents", "profile"].includes(key)))
+                    throw new Error("Invalid Docker review launch.");
+                const profile = this.dockerProfiles.get(String(profileId));
+                if (!profile)
+                    throw new Error("Configure a current reviewer image and worker-local Docker profile, then restart the worker.");
+                const checked = agents.map(agent => ({ id: agent.id, spec: launchSpec(agent.spec) }));
+                for (const agent of checked)
+                    reviewRepository(agent.spec.repository ?? "", profile);
+                if (checked.some(agent => typeof agent.id !== "string" || !/^[a-f0-9-]{36}$/.test(agent.id) || agent.spec.review?.pairId !== pairId || agent.spec.review.profile !== profile.id))
+                    throw new Error("Invalid Docker review assignments.");
+                let launched = this.launches.get(pairId);
+                if (!launched) {
+                    launched = this.spawnReview({ profile: this.options.profile, root: this.root, machineId: this.machine.id, machineName: this.machine.name, pairId, ownerId, agents: checked, dockerProfile: profile, entry: this.options.entry });
+                    this.launches.set(pairId, launched);
+                }
+                await this.client.request("control.reply", { id: command.id, result: await launched });
+                return;
+            }
             if (command.method === "external") {
                 const { key, action, text, after } = command.params;
                 if (!this.discoveryControl || typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key) || !["prompt", "logs", ...(this.renameSupport ? ["rename"] : [])].includes(action) || Object.keys(command.params).some(key => !["key", "action", "text", "after"].includes(key)))
@@ -394,7 +446,21 @@ export class Worker {
                 this.inventoryVersion++;
                 let result;
                 try {
-                    result = command.method === "resume" ? await this.resume(id) : await this.store.desired(id, command.method === "archive" ? "archived" : "stopped").then(() => ({ accepted: true }));
+                    if (command.method !== "resume" && this.store.get(id)?.agent.review) {
+                        const review = this.store.get(id).agent.review, pair = this.store.registry.get("docker-review", review.pairId);
+                        if (!pair)
+                            throw new Error("Saved Docker review metadata is missing.");
+                        for (const agentId of pair.agentIds)
+                            await this.store.desired(agentId, command.method === "archive" ? "archived" : "stopped");
+                        const name = `sideband-review-${review.pairId}`;
+                        const info = JSON.parse(await dockerCommand(["container", "inspect", name]))[0];
+                        if (info?.Config?.Labels?.["sideband.pair"] !== review.pairId || info?.Config?.Labels?.["sideband.machine"] !== this.machine.id)
+                            throw new Error("Docker review container ownership mismatch.");
+                        await dockerCommand(["stop", "--time", "30", name]);
+                        result = { accepted: true };
+                    }
+                    else
+                        result = command.method === "resume" ? await this.resume(id) : await this.store.desired(id, command.method === "archive" ? "archived" : "stopped").then(() => ({ accepted: true }));
                 }
                 finally {
                     this.savedActions--;
@@ -424,6 +490,8 @@ export class Worker {
             if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
                 throw new Error("Invalid agent ID.");
             const spec = launchSpec(command.params.spec);
+            if (spec.review)
+                throw new Error("Use the Docker review-pair launch operation.");
             if (spec.folder) {
                 if (!this.folderSupport)
                     throw new Error("Update the server and worker to launch in an existing folder.");
@@ -444,10 +512,56 @@ export class Worker {
             await this.client.request("control.reply", { id: command.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." }).catch(() => { });
         }
     }
+    resumeReview(record) {
+        const pairId = record.agent.review.pairId, existing = this.recovering.get(pairId);
+        if (existing)
+            return existing;
+        const operation = (async () => {
+            const saved = this.store.registry.get("docker-review", pairId);
+            if (!saved || saved.agentIds.length !== 2)
+                throw new Error("Docker review recovery metadata is missing; existing volumes were preserved.");
+            const profile = this.dockerProfiles.get(saved.profile);
+            if (!profile)
+                throw new Error("Restore this worker's Docker review profile and image, then restart its worker.");
+            const records = saved.agentIds.map(id => this.store.get(id));
+            if (records.some(item => !item || !item.workspaceReady || item.agent.review?.pairId !== pairId))
+                throw new Error("Both saved reviewer records are required to resume this pair.");
+            for (const item of records) {
+                if (item.desired === "archived") {
+                    const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+                    while (await this.store.live(item.agent.id) && Date.now() < deadline)
+                        await new Promise(resolve => setTimeout(resolve, 250));
+                }
+                if (await this.store.live(item.agent.id))
+                    throw new Error("This review pair's controller is still alive. Wait for it to reconnect.");
+            }
+            const agents = records.map(item => ({ id: item.agent.id, spec: Object.fromEntries(["name", "harness", "repository", "model", "effort", "room", "review"].flatMap(key => { const value = item.agent[key]; return value === undefined ? [] : [[key, value]]; })) }));
+            for (const item of records)
+                await this.store.desired(item.agent.id, "running");
+            try {
+                return await this.spawnReview({ profile: this.options.profile, root: this.root, machineId: this.machine.id, machineName: this.machine.name, pairId, ownerId: saved.ownerId, agents, dockerProfile: profile, entry: this.options.entry, recover: true });
+            }
+            catch (error) {
+                for (const item of records)
+                    await this.store.desired(item.agent.id, item.desired);
+                throw error;
+            }
+        })().finally(() => this.recovering.delete(pairId));
+        this.recovering.set(pairId, operation);
+        return operation;
+    }
+    async spawnReview(config) {
+        await this.spawnController(config, "docker-review-runner");
+        return { pairId: config.pairId, primaryId: config.agents[0].id, secondaryId: config.agents[1].id };
+    }
     async spawnRunner(config) {
+        await this.spawnController(config, "agent-runner");
+        return { id: config.id };
+    }
+    async spawnController(config, command) {
         await new Promise((resolvePromise, reject) => {
             // The runner has no stdout/stderr pipe to its parent, and owns the harness pipes itself.
-            const child = spawn(process.execPath, [this.options.entry, "agent-runner"], { detached: true, windowsHide: true, stdio: ["pipe", "ignore", "ignore", "ipc"] });
+            const child = spawn(process.execPath, [this.options.entry, command], { detached: true, windowsHide: true, stdio: ["pipe", "ignore", "ignore", "ipc"] });
             const timer = setTimeout(() => { child.kill(); reject(new Error("Runner registration timed out. Check the server connection.")); }, STARTUP_TIMEOUT_MS);
             const fail = (error) => { clearTimeout(timer); if (child.connected)
                 child.disconnect(); child.unref(); reject(error); };
@@ -463,7 +577,6 @@ export class Worker {
             });
             child.once("spawn", () => { child.stdin.end(JSON.stringify(config)); });
         });
-        return { id: config.id };
     }
     /** Closing/updating a worker deliberately leaves its independently connected runners alive. */
     close() { return this.closed ??= this.shutdown(); }

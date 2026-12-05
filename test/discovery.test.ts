@@ -54,7 +54,7 @@ test("discovered agents are authenticated, transient, deduplicated across worker
     await until(() => page!.doc.querySelectorAll("#agent-list [data-agent-id]").length === 1);
     const button = page.get<HTMLButtonElement>("#agent-list [data-agent-id]"), id = button.dataset.agentId!; assert.match(button.textContent!, /External/);
     page.click(button); await until(() => !!page!.doc.querySelector("#external-agent"));
-    assert.equal(page.doc.querySelector("#agent-prompt"), null); assert.equal(page.doc.querySelector('[aria-label="Agent actions"]'), null); assert.equal(page.doc.querySelector('[role="alert"]'), null);
+    assert.equal(!!page.doc.querySelector("#agent-prompt"), false); assert.equal(!!page.doc.querySelector('[aria-label="Agent actions"]'), false); assert.equal(!!page.doc.querySelector('[role="alert"]'), false);
     for (const action of ["prompt", "interrupt", "stop", "resume", "room", "dispose", "archive"]) {
       await assert.rejects(web.request("control.action", { agentId: id, action, ...(action === "prompt" ? { text: "must not deliver" } : {}), ...(action === "room" ? { room: "must not join" } : {}) }), /view-only/);
     }

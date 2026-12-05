@@ -120,7 +120,7 @@ test("native Claude setup is explicit, survives an error and blocks launch while
     await worker.connect(); await worker.request("control.worker", { machine: { id: machineId, name: "claude-machine", platform: "win32", terminal: "window", harnesses: ["claude"] } });
     page = await browserPage(server); const p = page; await p.login(); await p.navigation(); p.click("#new-agent");
     await until(() => p.doc.querySelector<HTMLSelectElement>("#agent-machine")?.value === machineId && p.button("Claude", "radio").getAttribute("data-state") === "checked" && !p.get<HTMLInputElement>("#agent-terminal").disabled);
-    assert.equal(p.doc.querySelector("[data-claude-trust]"), null, "background mode needs no trust setup");
+    assert.equal(!!p.doc.querySelector("[data-claude-trust]"), false, "background mode needs no trust setup");
     p.click("#agent-terminal"); await until(() => !!p.doc.querySelector("[data-claude-trust]"));
     assert.equal(commands.length, 0, "opening native setup must not change trust");
     p.fill("#agent-name", "native-test"); p.click(p.button("Trust Claude workspaces"));
@@ -190,9 +190,9 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} works
     p.fill("#launch-prompt", "Initial task"); p.submit("#agent-launch-form"); await until(() => !!p.doc.querySelector("#launch-error"));
     assert.match(p.get("#launch-error").textContent!, /Repository access/); assert.equal(p.get<HTMLInputElement>("#agent-repository").value, "https://example.org/_tools.git");
     p.submit("#agent-launch-form"); await until(() => p.doc.querySelector("#agent-title")?.textContent === "tools" && !p.doc.querySelector("#new-agent-dialog"));
-    assert.equal(p.doc.title, "tools — Sideband"); assert.equal(p.doc.querySelector('.pane-error[role="alert"]'), null); assert.equal(p.get<HTMLTextAreaElement>("#agent-prompt").disabled, true); assert.match(p.get<HTMLTextAreaElement>("#agent-prompt").placeholder, /once the agent is ready/);
+    assert.equal(p.doc.title, "tools — Sideband"); assert.equal(!!p.doc.querySelector('.pane-error[role="alert"]'), false); assert.equal(p.get<HTMLTextAreaElement>("#agent-prompt").disabled, true); assert.match(p.get<HTMLTextAreaElement>("#agent-prompt").placeholder, /once the agent is ready/);
     await until(() => p.get("#agent-output").textContent!.includes("Second line"));
-    assert.ok(p.get("#agent-output").textContent!.includes("<script>window.hacked=true</script>")); assert.ok(p.doc.querySelector("#agent-output .markdown br")); assert.equal(p.doc.querySelector("#agent-output script"), null);
+    assert.ok(p.get("#agent-output").textContent!.includes("<script>window.hacked=true</script>")); assert.ok(p.doc.querySelector("#agent-output .markdown br")); assert.equal(!!p.doc.querySelector("#agent-output script"), false);
     assert.equal(p.get<HTMLDetailsElement>('.activity-entry[data-kind="thinking"]').open, false);
     await worker.close(); await migratedWorker.connect(); const migratedMachineId = randomUUID();
     await migratedWorker.request("control.worker", { machine: { id: migratedMachineId, name: "workstation", platform: "test", harnesses: ["omp"] } });
@@ -215,7 +215,7 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} works
     await until(() => !!p.doc.querySelector("#agent-resume") && !p.get<HTMLButtonElement>("#agent-resume").disabled); p.click("#agent-resume"); await until(() => !p.get<HTMLTextAreaElement>("#agent-prompt").disabled);
     await runner.close(); await until(() => p.doc.querySelector('.badge-state[data-state="offline"]') !== null);
     await p.agents(); p.click(p.get(`#agent-list button[data-agent-id="${agent!.id}"]`)); await until(() => p.doc.querySelector("#agent-output")?.textContent?.includes("Agent offline") === true);
-    assert.equal(p.doc.querySelector('.pane-error[role="alert"]'), null, "offline agents don't attempt a failing log watch");
+    assert.equal(!!p.doc.querySelector('.pane-error[role="alert"]'), false, "offline agents don't attempt a failing log watch");
     p.click('button[aria-label="Agent actions"]'); await until(() => !!p.doc.querySelector('[role="menuitem"]')); p.click(p.button("Forget agent…", "menuitem")); await until(() => !!p.doc.querySelector("#agent-action-dialog"));
     assert.match(p.get("#agent-action-dialog").textContent!, /Files stay on the machine/); p.submit("#agent-room-form");
     await until(() => p.doc.querySelector("#workspace-title")?.textContent === "Workspace" && !p.doc.querySelector("#agent-action-dialog"));
