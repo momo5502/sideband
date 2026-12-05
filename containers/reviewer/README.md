@@ -94,8 +94,11 @@ boundary, an OS sandbox or protection against another same-user process rewritin
 project files. Use this image with the explicitly accepted shared trust boundary;
 do not expose the SQL/MCP services as a tamper-resistant analysis service. A launcher
 can restart the server at each review boundary to discard live annotations, without
-re-importing the binary. Keep each harness's settings and scratch separate
-and mount the shared PR source snapshot read-only. Large Windows binaries require
+re-importing the binary. Keep each harness's settings and scratch separate.
+Primary prepares the shared checkout; secondary only reads it. Freeze the checkout
+at the announced commit during review, and pause both reviewers before changing it.
+If the launcher can enforce a read-only review phase, use it; a workflow rule alone
+does not make the filesystem immutable. Large Windows binaries require
 more time and memory than this tiny smoke fixture; size the container accordingly.
 Ghidra's headless launcher defaults to a 2 GiB maximum Java heap; override it with
 `GHIDRA_HEADLESS_MAXMEM`, not just Docker's memory limit. For example, a 12 GiB
@@ -113,8 +116,9 @@ The web interface still launches host processes. Future trusted host controllers
 
 - Start each reviewer as non-root with read-only system files, resource limits and
   no Docker socket, host home, host PID namespace or unrelated mounts.
-- Supply separate harness state and writable scratch for each reviewer, plus a shared
-  read-only PR snapshot pinned to the reviewed commit and one shared analysis cache. Never
+- Supply separate harness state and writable scratch for each reviewer, plus one shared
+  checkout prepared by primary at the announced commit and one shared analysis cache.
+  Coordinate checkout changes with both reviewers; secondary does not fetch or switch it. Never
   bake tokens into a build argument, image layer or the PR checkout. Supply only
   room-scoped Sideband access and the reviewer's signing key, never the worker's
   administrator profile. The Sideband worker and runner stay outside the container.
