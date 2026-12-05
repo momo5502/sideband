@@ -47,10 +47,12 @@ export async function resetReviewGit(checkout, repository, env) {
                 throw new Error("Submodule configuration must be a regular file.");
             const worktree = await new Promise((done, fail) => execFile("git", ["config", "--no-includes", "--file", config, "--get", "core.worktree"], { cwd: root, env, windowsHide: true, timeout: REQUEST_TIMEOUT_MS, maxBuffer: 8192 }, (error, stdout) => error ? fail(new Error("Submodule worktree configuration is invalid.")) : done(stdout.trim())));
             const path = resolve(folder, worktree), canonical = await realpath(path).catch(() => path);
-            if (!worktree || !inside(root, path) || !inside(root, canonical) || path === git || inside(git, path) || canonical === git || inside(git, canonical))
+            // tmpdir/volume aliases can have different lexical prefixes for the same
+            // directory. Validate and retain the resolved target, as Git will use it.
+            if (!worktree || !inside(root, canonical) || canonical === git || inside(git, canonical))
                 throw new Error("Submodule worktree must be a subdirectory of the shared checkout, outside Git metadata.");
             worktrees.set(await realpath(folder), canonical);
-            await replace(config, `[core]\n bare = false\n worktree = ${JSON.stringify(path)}\n`);
+            await replace(config, `[core]\n bare = false\n worktree = ${JSON.stringify(canonical)}\n`);
         }
         for (const child of await readdir(folder, { withFileTypes: true })) {
             if (child.isSymbolicLink())
