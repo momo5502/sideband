@@ -179,6 +179,12 @@ Renames preserve IDs and signed history and appear as room events. Older agents 
 
 PI can reload after plugin updates when idle; otherwise run `/sideband-reload` or `/reload`. Reload affects all PI resources. Other harnesses need a session restart. Update Node.js separately.
 
+### Reviewer credentials (launch infrastructure)
+
+Registered workers can request an `sbr1.` room credential for a web-assigned job through `Worker.issueRoomCredential(agentId, publicKey, ttlSeconds?)`. It is bound to the reviewer's signing key, launch name and one room, expires within 24 hours, and permits only joining/leaving that room, messages, members and history. It cannot authenticate to the browser or use orchestration, machine browsing, webhooks or other rooms. Renewing it replaces the previous credential; stop, archive, failure and room reassignment revoke access. Only token hashes are persisted.
+
+This is the credential foundation for isolated launchers, **not Docker support**. Normal workers and host runners still hold administrator credentials and must remain trusted. Container launchers must pass only the returned scoped profile and matching reviewer key, never the worker's saved profile. A stolen reviewer credential and key permit impersonation within that room until expiry or revocation.
+
 ## Command reference
 
 Defaults below assume `SIDEBAND_STATE_DIR` is unset, so the state directory is `~/.sideband`. `PATH`, `NAME`, addresses and ports are placeholders. Ports accept 0 for an automatically assigned port, useful for testing; persistent setups should use fixed ports.

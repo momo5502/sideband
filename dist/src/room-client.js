@@ -77,7 +77,7 @@ export class RoomClient {
         }
     }
     async open(generation) {
-        const { secret, fingerprint } = parsePassword(this.profile.password);
+        const { secret, fingerprint, credentialId } = parsePassword(this.profile.password);
         const proxy = roomProxyUrl(this.endpoint, this.options.proxyEnv);
         const connection = new AbortController();
         const agent = proxy ? roomProxyAgent(proxy, connection.signal) : new HttpsAgent({ keepAlive: false });
@@ -214,7 +214,7 @@ export class RoomClient {
             if (typeof challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(challenge))
                 throw new Error("Invalid identity challenge.");
             assertCurrent();
-            const login = await this.request("authenticate", { secret, signature: this.keys.sign(loginProof(challenge, fingerprint, this.identity)) });
+            const login = await this.request("authenticate", { secret, ...(credentialId ? { credentialId } : {}), signature: this.keys.sign(loginProof(challenge, fingerprint, this.identity)) });
             if (login.identity.id !== this.identity.id || login.identity.publicKey !== this.identity.publicKey)
                 throw new Error("Server returned an inconsistent agent identity.");
             this.keys.rename(login.identity.name);

@@ -114,6 +114,9 @@ export function validPresence(value) {
     }
 }
 export function parsePassword(value) {
+    const scoped = /^sbr1\.([A-Za-z0-9_-]{43})\.([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.([A-Za-z0-9_-]{43})$/.exec(value.trim());
+    if (scoped)
+        return { fingerprint: scoped[1], credentialId: scoped[2], secret: scoped[3] };
     const match = /^sb1\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(value.trim());
     if (!match)
         throw new Error("Invalid server password. Copy the entire sb1.… string printed by the server.");

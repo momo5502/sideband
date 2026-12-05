@@ -1,7 +1,8 @@
 import { CONTROL_TIMEOUT_MS } from "./timeouts.js";
 import { randomUUID, createHash } from "node:crypto";
 import { WebSocket } from "ws";
-import { agentName, fields, text, RoomError, type Rename, type AgentIdentity } from "./room-protocol.js";
+import { agentName, fields, text, RoomError, identityFor, type Rename, type AgentIdentity } from "./room-protocol.js";
+import type { RoomCredential, RoomGrant } from "./room-credentials.js";
 import { launchSpec, modelCatalog, type HarnessName, type Machine, type ManagedAgent, type OutputEvent } from "./orchestration-protocol.js";
 import { parseBuild, parseUpdate } from "./update-types.js";
 import type { RuntimeUpdater } from "./updater.js";
@@ -11,6 +12,17 @@ import { discoveredSession } from "./plugin-presence.js";
 
 type Peer = { socket: WebSocket; kind: "worker" | "runner"; id: string; rename?: boolean };
 type Pending = { socket: WebSocket; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout };
+type RoomAssignment = { agentId: string; machineId: string; roomId: string; name: string; active: boolean; generation: string };
+type OrchestrationHooks = {
+  identity(id: string): AgentIdentity | undefined;
+  renameIdentity(id: string, name: string, actor: AgentIdentity): Promise<void>;
+  rememberName(id: string, name: string): Promise<void>;
+  room(id?: string, name?: string): { id: string; name: string; aliases?: string[] } | undefined;
+  ensureRoom(name: string): Promise<{ id: string; name: string }>;
+  issueRoomCredential(input: Omit<RoomGrant, "id" | "expiresAt">, ttlSeconds?: number): Promise<RoomCredential>;
+  revokeRoomCredentials(agentId: string): Promise<void>;
+  renamed(rename: Rename, actor: AgentIdentity, room: string): void;
+};
 const uuid = (value: unknown) => { const id = text(value, "ID", 64); if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid ID."); return id; };
 
 /** Authenticated control plane. Room messages never pass through this broker. */
@@ -22,6 +34,9 @@ export class OrchestrationServer {
   private machines = new Map<string, Machine>();
   private agents = new Map<string, ManagedAgent>();
   private runnerOwners = new Map<string, string>();
+  // Only authenticated web actions write assignments. Worker inventory and runner
+  // publications are observations, never authorization to mint room credentials.
+  private roomAssignments = new Map<string, RoomAssignment>();
   private forgotten = new Set<string>();
   private archived = new Set<string>();
   private resuming = new Set<string>();
@@ -42,17 +57,37 @@ export class OrchestrationServer {
   private browsers = new Map<WebSocket, string | undefined>();
   private pending = new Map<string, Pending>();
   private updates?: UpdateFleet;
-  constructor(private readonly send: (socket: WebSocket, packet: object) => void, updater?: RuntimeUpdater, private readonly store?: Registry, private readonly hooks?: { identity(id: string): AgentIdentity | undefined; renameIdentity(id: string, name: string, actor: AgentIdentity): Promise<void>; rememberName(id: string, name: string): Promise<void>; room(id?: string, name?: string): { id: string; name: string; aliases?: string[] } | undefined; renamed(rename: Rename, actor: AgentIdentity, room: string): void }) {
+  constructor(private readonly send: (socket: WebSocket, packet: object) => void, updater?: RuntimeUpdater, private readonly store?: Registry, private readonly hooks?: OrchestrationHooks) {
     this.discoveryTimer = setInterval(() => { let changed = false; for (const [id, value] of this.discovered) if (Date.now() - value.at > 120000) { this.discovered.delete(id); changed = true; } if (changed) this.changed(); }, 15000); this.discoveryTimer.unref();
     for (const [id, machine] of store?.all<Machine>("machine") ?? []) this.machines.set(id, { ...machine, online: false });
     for (const [id, agent] of store?.all<ManagedAgent>("agent") ?? []) this.agents.set(id, { ...agent, online: false, state: "stopped" });
     for (const [id, owner] of store?.all<string>("owner") ?? []) this.runnerOwners.set(id, owner);
+    for (const [id, assignment] of store?.all<RoomAssignment>("room-assignment") ?? []) this.roomAssignments.set(id, assignment);
     for (const [id, removal] of store?.all<{ kind: string }>("removal") ?? []) (removal.kind === "archived" ? this.archived : this.forgotten).add(id);
     if (updater) { this.updates = new UpdateFleet(updater, () => [...this.machines.values()], (id, target) => this.dispatch(this.workers.get(id), "update", { target })); this.updates.onChange(() => this.changed()); }
   }
   private save(kind: string, id: string, value: unknown): Promise<unknown> {
     if (kind === "machine") { const { models: _catalogs, ...metadata } = value as Machine; value = metadata; }
     return this.store?.change(() => this.store!.put(kind, id, value)) ?? Promise.resolve();
+  }
+  private async disableRoomAccess(id: string): Promise<void> {
+    const previous = this.roomAssignments.get(id);
+    if (previous) { const disabled = { ...previous, active: false, generation: randomUUID() }; this.roomAssignments.set(id, disabled); await Promise.all([this.save("room-assignment", id, disabled), this.hooks?.revokeRoomCredentials(id)]); }
+    else await this.hooks?.revokeRoomCredentials(id);
+  }
+  private resumeRoom(agent: ManagedAgent): string {
+    const assignment = this.roomAssignments.get(agent.id);
+    return assignment ? assignment.roomId : this.hooks?.room(agent.roomId, agent.room)?.id ?? agent.room;
+  }
+  private async assignRoomAccess(agentId: string, machineId: string, room: string, name: string): Promise<void> {
+    // Install a new generation before any await, so Stop wins against pending issuance.
+    const assignment: RoomAssignment = { agentId, machineId, roomId: "", name, active: false, generation: randomUUID() };
+    this.roomAssignments.set(agentId, assignment);
+    await this.hooks?.revokeRoomCredentials(agentId);
+    const target = room && this.hooks ? await this.hooks.ensureRoom(room) : undefined;
+    if (this.roomAssignments.get(agentId) !== assignment) throw new Error("Agent room assignment changed during the operation.");
+    assignment.roomId = target?.id ?? ""; assignment.active = !!target;
+    await this.save("room-assignment", agentId, assignment);
   }
   isWorker(socket?: WebSocket): boolean { return !!socket && this.peers.get(socket)?.kind === "worker"; }
   private changed(): void { for (const socket of this.browsers.keys()) this.send(socket, { event: "control.changed", data: {} }); }
@@ -125,7 +160,20 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true } } : { capabilities: { rename: true } }) };
+    }
+    if (method === "control.room_credential") {
+      const peer = this.peers.get(socket);
+      if (browser || peer?.kind !== "worker" || this.workers.get(peer.id) !== peer) throw new RoomError("FORBIDDEN", "Only the assigned worker can request a reviewer credential.");
+      const args = fields(params, ["agentId", "publicKey", "ttlSeconds"]), id = uuid(args.agentId), assignment = this.roomAssignments.get(id);
+      if (!assignment?.active || assignment.machineId !== peer.id || !assignment.roomId || this.archived.has(id) || this.forgotten.has(id)) throw new RoomError("FORBIDDEN", "No active room assignment exists for this job on this worker.");
+      const reviewer = identityFor(text(args.publicKey, "public key", 100));
+      if (!this.hooks) throw new Error("Room credentials are unavailable.");
+      const credential = await this.hooks.issueRoomCredential({ agentId: id, machineId: peer.id, roomId: assignment.roomId, identityId: reviewer.id, name: assignment.name }, args.ttlSeconds as number | undefined);
+      if (this.roomAssignments.get(id) !== assignment || !assignment.active || this.workers.get(peer.id) !== peer) {
+        await this.hooks.revokeRoomCredentials(id); throw new RoomError("FORBIDDEN", "The job assignment changed while issuing its credential.");
+      }
+      return credential;
     }
     if (method === "control.discovered") {
       const peer = this.peers.get(socket); if (browser || peer?.kind !== "worker") throw new Error("Only a registered worker can report discovered sessions.");
@@ -207,6 +255,7 @@ export class OrchestrationServer {
         return { seq: event.seq, at: event.at, kind: text(event.kind, "event kind", 64), text: typeof event.text === "string" && event.text.length <= 8192 ? event.text : text(event.text, "event text", 8192) } as OutputEvent;
       });
       const previous = this.agents.get(peer.id)!;
+      if (["stopped", "failed"].includes(agent.state) && !["stopped", "failed"].includes(previous.state)) await this.disableRoomAccess(agent.id);
       this.agents.set(peer.id, { ...agent, identityId: identity.id });
       if (previous.name !== agent.name || previous.roomId !== agent.roomId || previous.state !== agent.state || previous.room !== agent.room || previous.error !== agent.error || previous.canResume !== agent.canResume) { if (agent.persistent) await this.save("agent", peer.id, this.agents.get(peer.id)); this.changed(); }
       if (events.length) for (const [watcher, watching] of this.browsers) if (watching === peer.id) this.send(watcher, { event: "control.output", data: { agentId: peer.id, events } });
@@ -257,7 +306,9 @@ export class OrchestrationServer {
       if (spec.terminal && (!machine.terminal || machine.terminal === "none")) throw new Error("This worker cannot open a terminal. Update it, add a terminal launcher, or choose Background mode.");
       if (spec.terminal && spec.harness === "claude" && machine.platform !== "win32" && machine.terminal !== "tmux") throw new Error("Native Claude input requires Windows or tmux. Choose Background mode.");
       const id = randomUUID();
-      await this.dispatch(this.workers.get(machine.id), "launch", { id, spec });
+      await this.assignRoomAccess(id, machine.id, spec.room ?? "", spec.name);
+      try { await this.dispatch(this.workers.get(machine.id), "launch", { id, spec }); }
+      catch (error) { await this.disableRoomAccess(id); throw error; }
       return { id };
     }
     if (method === "control.watch") {
@@ -306,12 +357,14 @@ export class OrchestrationServer {
         if (live && !runner?.rename || !live && (!agent.persistent || !worker?.rename)) throw new Error("Update the agent's runner or worker before renaming it. Archive and resume an older agent to upgrade its runner.");
         await this.dispatch(live ? runner : worker, "rename", { ...(live ? {} : { id }), name });
         const current = this.agents.get(id) ?? agent; current.name = name; this.agents.set(id, current);
+        const assignment = this.roomAssignments.get(id); if (assignment) { const renamed = { ...assignment, name }; this.roomAssignments.set(id, renamed); await this.save("room-assignment", id, renamed); }
         if (current.persistent) await this.save("agent", id, current);
         if (!live && current.identityId) await this.hooks?.rememberName(current.identityId, name);
         if (!live && oldName !== name) this.hooks?.renamed({ kind: "agent", id: current.identityId ?? id, oldName, newName: name }, identity, current.roomId ?? current.room);
         this.changed(); return { renamed: true, name };
       }
       if (action === "dispose" && agent?.persistent) action = "archive";
+      if (agent && ["stop", "archive", "dispose"].includes(action)) await this.disableRoomAccess(id);
       if (action === "archive") {
         if (!agent?.persistent) throw new Error("Restart this agent with a persistence-enabled runner before archiving it.");
         this.archived.add(id); Object.assign(agent, { archived: true, state: "stopped", online: false });
@@ -328,9 +381,11 @@ export class OrchestrationServer {
         const wasArchived = agent.archived;
         this.resuming.add(id);
         try {
+          if (action === "resume") await this.assignRoomAccess(id, agent.machineId, this.resumeRoom(agent), this.roomAssignments.get(id)?.name ?? agent.name);
           if (action === "resume") { this.archived.delete(id); agent.archived = false; await this.store?.change(() => { this.store!.remove("removal", id); this.store!.put("agent", id, agent); }); }
           const result = await this.dispatch(this.workers.get(agent.machineId), action, { id }); this.changed(); return result;
         } catch (error) {
+          if (action === "resume") await this.disableRoomAccess(id);
           if (wasArchived && action === "resume" && !this.online(this.runners.get(id))) {
             this.archived.add(id); Object.assign(agent, { archived: true, online: false, state: "stopped" }); this.agents.set(id, agent);
             await this.store?.change(() => { this.store!.put("removal", id, { kind: "archived", machineId: agent.machineId }); this.store!.put("agent", id, agent); }); this.changed();
@@ -341,7 +396,12 @@ export class OrchestrationServer {
       if (action === "dispose" && this.agents.has(id) && !this.online(this.runners.get(id))) {
         await this.forget(id); return { removed: true, offline: true, workspaceRetained: true };
       }
-      const result = await this.dispatch(this.runners.get(id), action, { ...(action === "prompt" ? { text: args.text } : {}), ...(action === "room" ? { room: args.room } : {}) });
+      let result: unknown;
+      try {
+        if (agent && ["resume", "room"].includes(action)) await this.assignRoomAccess(id, agent.machineId, action === "room" ? args.room as string : this.resumeRoom(agent), this.roomAssignments.get(id)?.name ?? agent.name);
+        result = await this.dispatch(this.runners.get(id), action, { ...(action === "prompt" ? { text: args.text } : {}), ...(action === "room" ? { room: args.room } : {}) });
+      }
+      catch (error) { if (["resume", "room"].includes(action)) await this.disableRoomAccess(id); throw error; }
       if (action === "dispose") await this.forget(id);
       return result;
     }

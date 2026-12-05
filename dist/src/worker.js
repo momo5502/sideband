@@ -24,6 +24,7 @@ export class Worker {
     piSupport = false;
     discoverySupport = false;
     discoveryControl = false;
+    roomCredentialSupport = false;
     discovering;
     client;
     machine;
@@ -65,6 +66,7 @@ export class Worker {
             this.piSupport = false;
             this.discoverySupport = false;
             this.discoveryControl = false;
+            this.roomCredentialSupport = false;
             let machine = { ...this.machine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
                 const response = await this.client.request("control.worker", { machine });
@@ -74,6 +76,7 @@ export class Worker {
                 this.discoverySupport = response.capabilities?.discovery === true;
                 this.discoveryControl = response.capabilities?.discoveryControl === true;
                 this.renameSupport = response.capabilities?.rename === true;
+                this.roomCredentialSupport = response.capabilities?.roomCredentials === true;
             }
             catch (original) {
                 let error = original;
@@ -128,6 +131,14 @@ export class Worker {
         });
     }
     renameSupport = false;
+    /** For isolated launchers: pass this profile, never options.profile, to the reviewer.
+     * The matching private identity key must also be supplied by the caller. */
+    async issueRoomCredential(agentId, publicKey, ttlSeconds) {
+        if (!this.roomCredentialSupport)
+            throw new Error("Update the server before issuing reviewer room credentials.");
+        const credential = await this.client.request("control.room_credential", { agentId, publicKey, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) });
+        return { ...credential, profile: { server: this.options.profile.server, password: credential.password } };
+    }
     wireUpdate() { return { ...this.machine.update, plugins: this.machine.update.plugins.filter(plugin => this.piSupport || plugin.harness !== "pi") }; }
     discover() {
         if (!this.discoverySupport || this.discovering || this.closing || !this.store)

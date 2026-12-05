@@ -7,6 +7,7 @@ import type { TLSSocket } from "node:tls";
 import { createServer as createHttpServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { statusPage, type PublicStatus } from "./status-page.js";
 import { RoomCatalog, roomName } from "./room-catalog.js";
+import { RoomCredentials } from "./room-credentials.js";
 import { webPage } from "./web-page.js";
 import { browserScript } from "./browser-bundle.js";
 import { Registry } from "./persistence.js";
@@ -20,7 +21,7 @@ import {
   type AgentIdentity, type Room, type SignedMessage, type PresenceKind, type PresenceEvent, type Rename,
 } from "./room-protocol.js";
 
-type Member = { identity: AgentIdentity; roomIds: Set<string>; roomId?: string; socket?: WebSocket; expiry?: NodeJS.Timeout };
+type Member = { identity: AgentIdentity; roomIds: Set<string>; roomId?: string; socket?: WebSocket; expiry?: NodeJS.Timeout; credentialId?: string };
 type RoomState = { id: string; name: string; members: Set<string>; history: SignedMessage[]; events: PresenceEvent[] };
 type Connection = { browser: boolean; alive: boolean; challenge: string; candidate?: AgentIdentity; member?: Member; authTimer: NodeJS.Timeout; tokens: number; lastRefill: number };
 export type RoomServerOptions = { host?: string; port?: number; statusPort?: number; graceMs?: number; heartbeatMs?: number; authTimeoutMs?: number; maxClients?: number;
@@ -40,6 +41,8 @@ export class RoomServer {
   private readonly ws: WebSocketServer;
   private readonly members = new Map<string, Member>();
   private readonly catalog: RoomCatalog;
+  private readonly roomCredentials: RoomCredentials;
+  private credentialTimer?: NodeJS.Timeout;
   private readonly rooms = new Map<string, RoomState>();
   private readonly connections = new Map<WebSocket, Connection>();
   private readonly tcpSockets = new Set<Duplex>();
@@ -66,7 +69,9 @@ export class RoomServer {
     this.roomChangeTimer.unref();
   }
   private constructor(identity: ServerIdentity, private readonly options: RoomServerOptions, private readonly store?: Registry) {
+    this.fingerprint = createHash("sha256").update(new X509Certificate(identity.certificate).raw).digest("base64url");
     this.catalog = new RoomCatalog(store);
+    this.roomCredentials = new RoomCredentials(this.fingerprint, store, id => this.disconnectCredential(id));
     for (const [id, value] of store?.all<{ name: string }>("identity-name") ?? []) { const name = agentName(value.name); if (name) this.identityNames.set(id, name); }
     this.orchestration = new OrchestrationServer((socket, packet) => this.send(socket, packet), options.updater, store, {
       identity: id => { const member = this.members.get(id); return member?.socket?.readyState === WebSocket.OPEN ? member.identity : undefined; },
@@ -80,9 +85,11 @@ export class RoomServer {
         this.identityOperations = operation.then(() => {}, () => {}); return operation;
       },
       room: (id, name) => this.catalog.resolve(id) ?? this.catalog.resolve(name),
+      ensureRoom: name => this.catalog.ensure(name),
+      issueRoomCredential: (input, ttlSeconds) => this.roomCredentials.issue(input, ttlSeconds),
+      revokeRoomCredentials: id => this.roomCredentials.revokeAgent(id),
       renamed: (rename, actor, room) => { const target = this.catalog.resolve(room); const active = target && this.rooms.get(target.id); if (active) this.renamed(active, rename, actor); },
     });
-    this.fingerprint = createHash("sha256").update(new X509Certificate(identity.certificate).raw).digest("base64url");
     this.secret = createHash("sha256").update(identity.secret).digest();
     this.webhooks = new Webhooks(this.secret);
     // The one copyable password includes the certificate pin. No domain/CA setup or TOFU is needed.
@@ -142,6 +149,9 @@ export class RoomServer {
       }
     }, options.heartbeatMs ?? 15_000);
     server.heartbeat.unref();
+    server.credentialTimer = setInterval(() => {
+      for (const member of server.members.values()) if (member.credentialId && !server.roomCredentials.valid(member.credentialId)) server.disconnectCredential(member.credentialId);
+    }, 1000); server.credentialTimer.unref();
     server.browserHttps?.start();
     return server;
   }
@@ -256,6 +266,8 @@ export class RoomServer {
     }
   }
   private send(socket: WebSocket, packet: object): void {
+    const credentialId = this.connections.get(socket)?.member?.credentialId;
+    if (credentialId && !this.roomCredentials.valid(credentialId)) { this.disconnectCredential(credentialId); return; }
     if (socket.readyState !== WebSocket.OPEN) return;
     if (socket.bufferedAmount > 1024 * 1024) { socket.terminate(); return; }
     socket.send(JSON.stringify({ v: VERSION, ...packet }));
@@ -313,20 +325,23 @@ export class RoomServer {
       return { challenge: connection.challenge, fingerprint: this.fingerprint };
     }
     if (method === "authenticate") {
-      const args = fields(params, ["secret", "signature"]);
+      const args = fields(params, ["secret", "signature", "credentialId"]);
       let candidate = connection.candidate;
       const digest = createHash("sha256").update(typeof args.secret === "string" ? args.secret : "").digest();
-      if (connection.member || !candidate || !timingSafeEqual(digest, this.secret) || !validSignature(candidate.publicKey, loginProof(connection.challenge, this.fingerprint, candidate), args.signature)) {
+      const grant = typeof args.credentialId === "string" && candidate && !connection.browser ? this.roomCredentials.authenticate(args.credentialId, args.secret, candidate.id) : undefined;
+      const authorized = args.credentialId === undefined ? timingSafeEqual(digest, this.secret) : !!grant;
+      if (connection.member || !candidate || !authorized || !validSignature(candidate.publicKey, loginProof(connection.challenge, this.fingerprint, candidate), args.signature)) {
         throw new RoomError("AUTH_FAILED", "Password or identity proof is invalid.");
       }
-      const renamed = this.identityNames.get(candidate.id); if (renamed) candidate = { ...candidate, name: renamed };
+      const renamed = this.identityNames.get(candidate.id) ?? (grant ? grant.name : undefined); if (renamed) candidate = { ...candidate, name: renamed };
       let member = this.members.get(candidate.id);
+      if (member && member.credentialId !== (grant ? grant.id : undefined)) throw new RoomError("AUTH_FAILED", "Identity is already connected with a different credential.");
       const resumed = !!member;
       if (!connection.browser && member && member.roomIds.size > 1) throw new RoomError("IDENTITY_MODE", "This identity is joined to multiple rooms in the browser.");
       if (member && member.identity.name !== candidate.name) throw new RoomError("IDENTITY_NAME", "An active identity cannot change its name.");
       if (!member) {
         if (this.members.size >= (this.options.maxClients ?? 1024)) throw new RoomError("CAPACITY", "Server client capacity reached.");
-        member = { identity: candidate, roomIds: new Set() };
+        member = { identity: candidate, roomIds: new Set(), ...(grant ? { credentialId: grant.id } : {}) };
         this.members.set(candidate.id, member);
 
       }
@@ -341,6 +356,17 @@ export class RoomServer {
     }
     const member = connection.member;
     if (!member || member.socket !== socket) throw new RoomError("AUTH_REQUIRED", "Authenticate first.");
+    if (member.credentialId) {
+      const grant = this.roomCredentials.valid(member.credentialId);
+      if (!grant) { this.disconnectCredential(member.credentialId); throw new RoomError("AUTH_FAILED", "Room credential expired or was revoked."); }
+      // Deny by default, including browser methods and every control/credential operation.
+      if (!["join", "leave", "logout", "members", "history", "send"].includes(method)) throw new RoomError("FORBIDDEN", "This credential permits only its assigned room.");
+      if (method === "join") {
+        const args = fields(params, ["room"]), target = typeof args.room === "string" ? this.catalog.resolve(args.room) : undefined;
+        if (target?.id !== grant.roomId) throw new RoomError("FORBIDDEN", "This credential permits only its assigned room.");
+      }
+      if ([...member.roomIds].some(id => id !== grant.roomId)) throw new RoomError("FORBIDDEN", "Room is outside this credential's scope.");
+    }
     if (method === "local_browser_login") {
       fields(params, []);
       if (!this.options.localMode || connection.browser) throw new RoomError("FORBIDDEN", "Local browser login requires the local native client.");
@@ -378,12 +404,14 @@ export class RoomServer {
       case "create": {
         const args = fields(params, ["name"]), name = roomName(args.name);
         if ([...this.rooms.values()].some(room => room.name.toLowerCase() === name.toLowerCase())) throw new RoomError("ROOM_EXISTS", "Room name is in use; join it explicitly.");
-        const metadata = await this.catalog.ensure(name), room = this.activeRoom(metadata); this.join(member, room); return this.summary(room);
+        const metadata = await this.catalog.ensure(name); this.assertCurrentMember(socket, member);
+        const room = this.activeRoom(metadata); this.join(member, room); return this.summary(room);
       }
       case "join":
       case "subscribe": {
         const args = fields(params, ["room"]), target = roomName(args.room);
-        const metadata = await this.catalog.ensure(target), room = this.activeRoom(metadata);
+        const metadata = await this.catalog.ensure(target); this.assertCurrentMember(socket, member);
+        const room = this.activeRoom(metadata);
         if (method === "subscribe") this.subscribe(member, room); else this.join(member, room);
         return this.summary(room);
       }
@@ -442,6 +470,9 @@ export class RoomServer {
     for (const id of room.members) { const peer = this.members.get(id); if (peer?.socket) this.send(peer.socket, { event: "presence", data }); }
   }
   private summary(room: RoomState): Room { return { id: room.id, name: room.name, members: room.members.size }; }
+  private assertCurrentMember(socket: WebSocket, member: Member): void {
+    if (member.socket !== socket || this.members.get(member.identity.id) !== member || member.credentialId && !this.roomCredentials.valid(member.credentialId)) throw new RoomError("AUTH_FAILED", "Connection or room credential is no longer active.");
+  }
   private memberRoom(member: Member, value: unknown): RoomState {
     const id = text(value, "room ID", 64), room = this.rooms.get(id);
     if (!room || !member.roomIds.has(id)) throw new RoomError("NO_ROOM", "Join that room first.");
@@ -490,9 +521,14 @@ export class RoomServer {
     this.leave(member); this.members.delete(member.identity.id);
 
   }
+  private disconnectCredential(id: string): void {
+    for (const member of this.members.values()) if (member.credentialId === id) { const socket = member.socket; this.remove(member); member.socket = undefined; socket?.close(4003, "Room credential expired or revoked"); }
+  }
   async close(): Promise<void> {
     this.options.updater?.close();
     this.stopping = true; if (this.heartbeat) clearInterval(this.heartbeat);
+    if (this.credentialTimer) clearInterval(this.credentialTimer);
+    await this.roomCredentials.idle();
     await this.browserHttps?.close();
     if (this.roomChangeTimer) clearTimeout(this.roomChangeTimer);
     await this.orchestration.close();

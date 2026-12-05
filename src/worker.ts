@@ -11,6 +11,7 @@ import { launchSpec, type ControlCommand, type Machine, type ManagedAgent } from
 import { stateDirectory } from "./room-profiles.js";
 import { RoomError, type ConnectionProfile } from "./room-protocol.js";
 import type { RunnerConfig } from "./agent-runner.js";
+import type { RoomCredential } from "./room-credentials.js";
 import type { Executable } from "./managed-omp.js";
 import { terminalLauncher } from "./terminal-launch.js";
 import type { RuntimeUpdater } from "./updater.js";
@@ -30,6 +31,7 @@ export class Worker {
   private piSupport = false;
   private discoverySupport = false;
   private discoveryControl = false;
+  private roomCredentialSupport = false;
   private discovering?: Promise<void>;
   readonly client: RoomClient;
   readonly machine: Machine;
@@ -65,8 +67,9 @@ export class Worker {
       this.piSupport = false;
       this.discoverySupport = false;
       this.discoveryControl = false;
+      this.roomCredentialSupport = false;
       let machine = { ...this.machine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
-      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; }
+      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; }
       catch (original) {
         let error = original;
         if (error instanceof RoomError && /Invalid harness list/.test(error.message)) {
@@ -100,6 +103,13 @@ export class Worker {
     });
   }
   private renameSupport = false;
+  /** For isolated launchers: pass this profile, never options.profile, to the reviewer.
+   * The matching private identity key must also be supplied by the caller. */
+  async issueRoomCredential(agentId: string, publicKey: string, ttlSeconds?: number): Promise<RoomCredential & { profile: ConnectionProfile }> {
+    if (!this.roomCredentialSupport) throw new Error("Update the server before issuing reviewer room credentials.");
+    const credential = await this.client.request<RoomCredential>("control.room_credential", { agentId, publicKey, ...(ttlSeconds !== undefined ? { ttlSeconds } : {}) });
+    return { ...credential, profile: { server: this.options.profile.server, password: credential.password } };
+  }
   private wireUpdate() { return { ...this.machine.update!, plugins: this.machine.update!.plugins.filter(plugin => this.piSupport || plugin.harness !== "pi") }; }
   private discover(): void {
     if (!this.discoverySupport || this.discovering || this.closing || !this.store) return;
