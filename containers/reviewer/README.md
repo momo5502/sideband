@@ -125,12 +125,17 @@ in private files under `review-profile-secrets` in its workspace root; Windows
 uses the worker account's inherited ACLs. Treat worker backups as secret.
 
 Use **either reviewer > Agent actions > Edit review profile** (or **Edit selected
-profile** in New reviewer pair) to replace/remove credentials or change the label,
+profile** in New reviewer pair) to replace credentials, remove optional GitHub tokens or change the label,
 CPU/memory limits and allowed HTTPS domains. Blank fields keep saved credentials;
-values are never returned. Changes apply after **Stop pair > Resume pair**, keeping
+values are never returned. Claude and OMP credentials are required and can only be
+replaced. Changes apply after **Stop pair > Resume pair**, keeping
 the checkout, both sessions and pinned image. No image rebuild is needed for these
 edits. This changes every pair using the profile. Manual JSON profiles remain
 read-only in the panel.
+
+**v0.36 token-sharing change:** for both panel and manual profiles, an omitted or
+empty secondary GitHub token now inherits primary's token and posting permissions.
+Provide a separate read-only token to restrict secondary's authenticated access.
 
 For pairs started before v0.36, update the worker, then **Archive pair > Resume
 pair** once to load the new host controller; sessions and volumes are retained.

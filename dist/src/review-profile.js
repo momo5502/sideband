@@ -7,6 +7,8 @@ import { discoveryAuth } from "./reviewer-models.js";
 const secretFiles = { claudeToken: "claude-token", ompAuth: "omp-auth.json", primaryGithubToken: "github-primary", secondaryGithubToken: "github-secondary" };
 export function reviewProfilePatch(input) {
     const v = fields(input, ["label", "memoryMiB", "cpus", "domains", ...Object.keys(secretFiles)]), placeholder = { label: "validation", claudeToken: "validation", ompAuth: '{"version":1,"credentials":[{"provider":"validation","credential":{"type":"api_key"}}]}' };
+    if (v.claudeToken === null || v.ompAuth === null)
+        throw new Error("Claude and OMP credentials are required. Replace them instead of removing them.");
     const checked = reviewProfileInput({ ...placeholder, ...Object.fromEntries(Object.entries(v).filter(([, value]) => value !== null)) }), result = {};
     for (const key of Object.keys(v))
         result[key] = v[key] === null ? null : checked[key];
