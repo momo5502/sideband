@@ -13,10 +13,10 @@ test("Docker profiles keep secret values local and require explicit file paths a
     assert.equal(reviewRepository("https://github.com/example/repo.git",profile),"https://github.com/example/repo.git");
     for(const url of ["http://github.com/repo","https://user:token@github.com/repo","https://github.com:444/repo","https://localhost/repo","https://github.com/repo#ref"])assert.throws(()=>reviewRepository(url,profile));
     for(const input of [{...config,image:"--privileged"},{...config,domains:["*.example.org"]},{...config,claudeTokenFile:"relative"},{...config,cpus:0},{...config,memoryMiB:64},{...config,volumes:["/:/host"]}])assert.throws(()=>dockerProfile(input));
-    await writeFile(config.claudeTokenFile,"fake-claude-token\n");await writeFile(config.ompAuthFile,'{"fake":"test-only"}');
+    await writeFile(config.claudeTokenFile,"fake-claude-token\n");await writeFile(config.ompAuthFile,'\uFEFF{"fake":"test-only"}');
     assert.deepEqual(await reviewSecrets(profile,"primary"),{claudeToken:"fake-claude-token",githubToken:undefined});
     assert.deepEqual(await reviewSecrets(profile,"secondary"),{ompAuth:'{"fake":"test-only"}',githubToken:undefined});
-    const path=join(root,"docker-reviews.json");await writeFile(path,JSON.stringify({profiles:[config]}));assert.equal((await loadDockerProfiles(path))[0]!.id,"review");
+    const path=join(root,"docker-reviews.json");await writeFile(path,"\uFEFF"+JSON.stringify({profiles:[config]}));assert.equal((await loadDockerProfiles(path))[0]!.id,"review");
     await writeFile(config.ompAuthFile,"fake-secret-not-valid-json");await assert.rejects(reviewSecrets(profile,"secondary"),error=>error instanceof Error&&!error.message.includes("fake-secret"));
     await writeFile(path,JSON.stringify({profiles:[config,config]}));await assert.rejects(loadDockerProfiles(path),/unique/);
   }finally{assert.ok(root.startsWith(join(tmpdir(),"sideband-docker-profile-")));await rm(root,{recursive:true,force:true});}

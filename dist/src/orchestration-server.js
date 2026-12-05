@@ -6,6 +6,7 @@ import { launchSpec, modelCatalog } from "./orchestration-protocol.js";
 import { parseBuild, parseUpdate } from "./update-types.js";
 import { UpdateFleet } from "./update-fleet.js";
 import { discoveredSession } from "./plugin-presence.js";
+import { workflowText } from "./review-workflow.js";
 const uuid = (value) => { const id = text(value, "ID", 64); if (!/^[a-f0-9-]{36}$/.test(id))
     throw new Error("Invalid ID."); return id; };
 /** Authenticated control plane. Room messages never pass through this broker. */
@@ -209,7 +210,7 @@ export class OrchestrationServer {
                     this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
             }
             this.changed();
-            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true } } : { capabilities: { rename: true } }) };
+            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true, reviewSetup: true } } : { capabilities: { rename: true } }) };
         }
         if (method === "control.room_credential") {
             const peer = this.peers.get(socket);
@@ -254,7 +255,7 @@ export class OrchestrationServer {
             const peer = this.peers.get(socket);
             if (browser || !peer)
                 throw new Error("Only a registered native peer can report features.");
-            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews"]);
+            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews", "reviewSetup"]);
             if (!Object.values(args).length || Object.entries(args).some(([key, value]) => key !== "dockerReviews" && value !== true))
                 throw new Error("Invalid capability.");
             if (args.rename)
@@ -267,11 +268,13 @@ export class OrchestrationServer {
                     machine.rename = true;
                 if (args.pi && !machine.harnesses.includes("pi"))
                     machine.harnesses.push("pi");
+                if (args.reviewSetup)
+                    machine.reviewSetup = true;
                 if (args.dockerReviews !== undefined) {
                     if (!Array.isArray(args.dockerReviews) || args.dockerReviews.length > 8)
                         throw new Error("Invalid Docker review profiles.");
-                    machine.dockerReviews = args.dockerReviews.map(row => { const v = fields(row, ["id", "label"]); if (typeof v.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(v.id))
-                        throw new Error("Invalid Docker profile ID."); return { id: v.id, label: text(v.label, "Docker profile label", 100) }; });
+                    machine.dockerReviews = args.dockerReviews.map(row => { const v = fields(row, ["id", "label", "ready"]); if (typeof v.id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(v.id) || v.ready !== undefined && typeof v.ready !== "boolean")
+                        throw new Error("Invalid Docker profile ID or readiness."); return { id: v.id, label: text(v.label, "Docker profile label", 100), ...(v.ready !== undefined ? { ready: v.ready } : {}) }; });
                     if (new Set(machine.dockerReviews.map(profile => profile.id)).size !== machine.dockerReviews.length)
                         throw new Error("Duplicate Docker profile IDs.");
                 }
@@ -400,6 +403,17 @@ export class OrchestrationServer {
         }
         if (!browser)
             throw new Error("Orchestration controls are available through the authenticated web panel.");
+        if (method === "control.review_build" || method === "control.review_models") {
+            const args = fields(params, ["machineId", "profile", "action"]), machine = this.machines.get(uuid(args.machineId));
+            if (!machine?.online || !machine.reviewSetup)
+                throw new Error("Choose an online worker with reviewer setup support.");
+            if (method === "control.review_models" || args.action === "start")
+                if (!machine.dockerReviews?.some(profile => profile.id === args.profile))
+                    throw new Error("Choose a configured reviewer profile.");
+            if (method === "control.review_build" && !["start", "status", "cancel"].includes(String(args.action)))
+                throw new Error("Invalid image build action.");
+            return this.dispatch(this.workers.get(machine.id), method === "control.review_build" ? "review_build" : "review_models", { ...(args.action !== undefined ? { action: args.action } : {}), ...(args.profile !== undefined ? { profile: args.profile } : {}) });
+        }
         if (method === "control.folders") {
             const args = fields(params, ["machineId", "path", "cursor"]), machine = this.machines.get(uuid(args.machineId));
             if (!machine?.online || !machine.folders)
@@ -475,10 +489,29 @@ export class OrchestrationServer {
             }
             return { id };
         }
+        if (method === "control.review_workflow") {
+            const args = fields(params, ["agentId", "text", "version"]), agent = this.agents.get(uuid(args.agentId));
+            if (!agent?.review)
+                throw new Error("Choose a reviewer pair.");
+            if (!this.machines.get(agent.machineId)?.reviewSetup)
+                throw new Error("Update this worker for workflow editing.");
+            if (args.text !== undefined) {
+                workflowText(args.text);
+                if (!Number.isSafeInteger(args.version) || args.version < 1)
+                    throw new Error("Reload the workflow before saving.");
+            }
+            return this.dispatch(this.workers.get(agent.machineId), "review_workflow", { pairId: agent.review.pairId, ...(args.text !== undefined ? { text: args.text, version: args.version } : {}) });
+        }
         if (method === "control.launch_review") {
-            const args = fields(params, ["machineId", "profile", "name", "room", "repository", "prompt", "primaryModel", "secondaryModel"]), machine = this.machines.get(uuid(args.machineId));
+            const args = fields(params, ["machineId", "profile", "name", "room", "repository", "workflow", "prompt", "primaryModel", "secondaryModel"]), machine = this.machines.get(uuid(args.machineId));
+            if (args.workflow !== undefined)
+                workflowText(args.workflow);
+            if (args.workflow !== undefined && !machine?.reviewSetup)
+                throw new Error("Update this worker for per-pair workflows.");
             if (!machine?.online || !machine.dockerReviews?.some(profile => profile.id === args.profile))
                 throw new Error("Choose an online machine with a configured Docker review profile.");
+            if (machine.dockerReviews.find(profile => profile.id === args.profile)?.ready === false)
+                throw new Error("Build the reviewer image on this worker before launching.");
             const name = agentName(args.name);
             if (!name || name.length > 50)
                 throw new Error("Choose a review-pair name of at most 50 characters.");
@@ -499,7 +532,7 @@ export class OrchestrationServer {
                     await this.save("agent", row.id, row.agent);
                 }
                 this.changed();
-                await this.dispatch(this.workers.get(machine.id), "launch_review", { pairId, ownerId: identity.id, profile: args.profile, agents: agents.map(({ id, spec }) => ({ id, spec })) });
+                await this.dispatch(this.workers.get(machine.id), "launch_review", { pairId, ownerId: identity.id, profile: args.profile, agents: agents.map(({ id, spec }) => ({ id, spec })), ...(args.workflow !== undefined ? { workflow: args.workflow } : {}) });
             }
             catch (error) {
                 for (const row of agents) {

@@ -423,6 +423,9 @@ export class BrowserWorkspace {
     const result=await this.requireClient().request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",spec);
     await this.refreshControl();await this.selectAgent(result.primaryId);return result;
   }
+  reviewWorkflow(agentId:string,text?:string,version?:number){return this.requireClient().request<import("./review-workflow.js").ReviewWorkflow>("control.review_workflow",{agentId,...(text!==undefined?{text,version}:{})});}
+  reviewerBuild(machineId:string,action:"status"|"start"|"cancel",profile:string){return this.requireClient().request<import("./reviewer-build.js").ReviewBuild>("control.review_build",{machineId,action,profile});}
+  reviewerModels(machineId:string,profile:string){return this.requireClient().request<import("./orchestration-protocol.js").ModelCatalog>("control.review_models",{machineId,profile});}
   async action(id: string, action: string, params: Record<string, unknown> = {}) {
     const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
     await this.refreshControl();

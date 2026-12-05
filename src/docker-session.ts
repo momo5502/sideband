@@ -41,7 +41,7 @@ export class DockerReviewSession {
   private imageId?:string;
   private storageCreated:boolean;
   constructor(readonly pairId:string,private readonly machineId:string,private readonly profile:LocalDockerProfile,
-    private readonly repository:string,private readonly primaryId:string,private readonly instructions:string,
+    private readonly repository:string,private readonly primaryId:string,private readonly instructions:string|(()=>string),
     private readonly rememberImage:(id:string)=>Promise<void>,imageId?:string,private readonly backend={command:dockerCommand,attach:(name:string)=>spawn("docker",["start","--attach","--interactive",name],{windowsHide:true,stdio:["pipe","pipe","pipe"]})}){this.imageId=imageId;this.storageCreated=!!imageId;reviewRepository(repository,profile);}
   harness(id:string,role:"primary"|"secondary",host:OmpHost):DockerHarness{const driver=new DockerHarness(this,id,role,host);this.drivers.set(id,driver);return driver;}
   private send(packet:object):void{this.wire?.send(packet);}
@@ -115,7 +115,7 @@ export class DockerReviewSession {
   async startAgent(driver:DockerHarness,options:{model?:string;effort?:string;resume?:string}):Promise<string>{
     try{
       await this.start();const secrets=await reviewSecrets(this.profile,driver.role);
-      const result=await this.request("start",driver.id,{...options,role:driver.role,secrets,instructions:this.instructions},STARTUP_TIMEOUT_MS);
+      const result=await this.request("start",driver.id,{...options,role:driver.role,secrets,instructions:typeof this.instructions==="function"?this.instructions():this.instructions},STARTUP_TIMEOUT_MS);
       if(typeof result?.sessionFile!=="string"||!result.sessionFile||result.sessionFile.length>4096)throw new Error("Container harness did not expose a resumable session.");
       return result.sessionFile;
     }catch(error){this.fail(error instanceof Error?error:new Error("Reviewer startup failed."));throw error;}

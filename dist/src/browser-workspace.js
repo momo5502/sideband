@@ -637,6 +637,9 @@ export class BrowserWorkspace {
         await this.selectAgent(result.primaryId);
         return result;
     }
+    reviewWorkflow(agentId, text, version) { return this.requireClient().request("control.review_workflow", { agentId, ...(text !== undefined ? { text, version } : {}) }); }
+    reviewerBuild(machineId, action, profile) { return this.requireClient().request("control.review_build", { machineId, action, profile }); }
+    reviewerModels(machineId, profile) { return this.requireClient().request("control.review_models", { machineId, profile }); }
     async action(id, action, params = {}) {
         const result = await this.requireClient().request("control.action", { agentId: id, action, ...params });
         await this.refreshControl();

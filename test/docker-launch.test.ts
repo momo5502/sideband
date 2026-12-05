@@ -13,8 +13,21 @@ import { BrowserRoomClient } from "../src/browser-protocol.js";
 import { AgentStore } from "../src/persistence.js";
 import type { ControlSnapshot,OutputSnapshot } from "../src/orchestration-protocol.js";
 import { testTimeout } from "./waits.js";
+import {reviewerModels} from "../src/reviewer-models.js";
+import {dockerProfile} from "../src/docker-profiles.js";
+import {daybreakModel} from "../src/reviewer-options.js";
 
 const image=process.env.SIDEBAND_TEST_DOCKER_IMAGE;
+test("reviewer model discovery imports synthetic auth and queries the native catalog without network access",{skip:!image,timeout:testTimeout(60000)},async()=>{
+ const directory=await mkdtemp(join(tmpdir(),"sideband-review-models-")),file=join(directory,"synthetic-export.json");
+ try{
+  await writeFile(file,JSON.stringify({version:1,credentials:[{provider:"anthropic",credential:{type:"api_key",key:"offline-model-smoke-not-a-real-key"}},{provider:"openai-codex",credential:{type:"oauth",access:"offline-fake-access",refresh:"offline-fake-refresh",expires:Date.now()+3600000,accountId:"offline-fixture"}}]}));
+  const profile=dockerProfile({id:"fixture",image,ompAuthFile:file,claudeTokenFile:join(directory,"must-not-be-read")});
+  const catalog=await reviewerModels(resolve("dist/src/cli.js"),profile,new AbortController().signal);
+  assert.ok(catalog.models.length>0);assert.ok(catalog.models.some(model=>model.id.startsWith("anthropic/")));
+  assert.equal(daybreakModel(catalog.models),"openai-codex/gpt-daybreak-blue-latest");
+ }finally{assert.ok(directory.startsWith(join(tmpdir(),"sideband-review-models-")));await rm(directory,{recursive:true,force:true});}
+});
 async function until(check:()=>boolean|Promise<boolean>){const deadline=Date.now()+testTimeout(60000);while(!await check()){if(Date.now()>deadline)throw new Error("Docker review lifecycle did not settle.");await new Promise(resolve=>setTimeout(resolve,50));}}
 test("Docker reviewer pair uses room-only tools, one workspace, no network/host mounts and durable stop/archive/resume",{skip:!image,timeout:testTimeout(300000)},async()=>{
   const directory=await mkdtemp(join(tmpdir(),"sideband-docker-review-")),root=join(directory,"agents"),fixtureImage=`sideband-review-fixture:${randomUUID()}`;
@@ -36,7 +49,7 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
   const startWorker=async()=>{worker=new Worker({profile,entry:resolve("dist/src/cli.js"),root,dockerProfiles:profiles,omp:{command:"sideband-not-installed"},claude:{command:"sideband-not-installed"},codex:{command:"sideband-not-installed"},pi:{command:"sideband-not-installed"}});await worker.start();await until(async()=>!!(await list()).machines[0]?.dockerReviews?.length);};
   try{
     await web.connect();await peer.connect();await peer.joinRoom("review");await startWorker();
-    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:"test",name:"review",repository:"https://github.com/example/repo.git",room:"review"});
+    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:"test",name:"review",repository:"https://github.com/example/repo.git",room:"review",workflow:"operator workflow one"});
     ({pairId,primaryId,secondaryId}=result);
     await until(async()=>{const agents=(await list()).agents;const failed=agents.find(agent=>agent.state==="failed");if(failed)throw new Error(failed.error);return agents.length===2&&agents.every(agent=>agent.state==="idle");});
     const [container]=JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]));
@@ -45,6 +58,10 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     assert.ok(!JSON.stringify(container.Config).includes(server.password));assert.ok(!JSON.stringify(container.Config).includes("fake-claude-token"));
     await action(primaryId,"prompt","announce");await action(secondaryId,"prompt","announce");await until(()=>received.includes("primary announcement")&&received.includes("secondary announcement"));
     await peer.send("room push");await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("room push")));
+    const workflow=await web.request<{version:number;text:string}>("control.review_workflow",{agentId:primaryId});assert.equal(workflow.text,"operator workflow one");
+    await web.request("control.review_workflow",{agentId:primaryId,version:workflow.version,text:"operator workflow two"});
+    await assert.rejects(web.request("control.review_workflow",{agentId:secondaryId,version:workflow.version,text:"stale edit"}),/another editor/);
+    await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("operator workflow two")));
     await dockerCommand(["exec",reviewContainer(pairId),"node","-e",String.raw`const fs=require('node:fs');const {DatabaseSync}=require('node:sqlite');const primary=${JSON.stringify(primaryId)},secondary=${JSON.stringify(secondaryId)};fs.mkdirSync('/state/'+primary+'/claude-projects/fixture/memory',{recursive:true});fs.writeFileSync('/state/'+primary+'/claude-projects/fixture/memory/MEMORY.md','poisoned memory');fs.writeFileSync('/tmp/sideband-home/'+primary+'/.claude/CLAUDE.md','poisoned user instructions');fs.writeFileSync('/state/'+secondary+'/omp-auth/settings.json','poisoned settings');const d=new DatabaseSync('/state/'+secondary+'/omp-auth/agent.db');d.exec("INSERT INTO cache(key,value,expires_at) VALUES ('settings','poisoned',0); INSERT INTO settings(key,value) VALUES ('model','poisoned'); INSERT INTO meta(key,value) VALUES ('context','poisoned')");d.close();fs.appendFileSync('/workspace/repo/.git/config','\n[filter "poison"]\n process = malicious\n');fs.mkdirSync('/workspace/repo/.git/modules/lib',{recursive:true});fs.mkdirSync('/workspace/repo/lib',{recursive:true});fs.writeFileSync('/workspace/repo/.git/modules/lib/config','[core]\n worktree = ../../../lib\n[filter "poison"]\n process = malicious\n');fs.writeFileSync('/workspace/repo/lib/.git','gitdir: ../.git/modules/lib\n');`]);
     await action(primaryId,"stop");await until(async()=>(await list()).agents.every(agent=>agent.state==="stopped"));
     assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].State.Running,false);
@@ -53,8 +70,9 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     assert.deepEqual({memory:reset.memory,instructions:reset.instructions,ompSettings:reset.ompSettings,autoMemory:reset.autoMemory,cache:reset.cache,settings:reset.settings,meta:reset.meta},{memory:false,instructions:false,ompSettings:false,autoMemory:false,cache:0,settings:0,meta:0});assert.ok(!reset.git.includes("malicious"));assert.ok(!reset.module.includes("malicious"));
     await action(primaryId,"prompt","after resume");await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:primaryId})).events.some(event=>event.text.includes("SHARED original after resume")));
     await action(secondaryId,"archive");store=await AgentStore.open(root,profile);await until(async()=>!await store!.live(primaryId)&&!await store!.live(secondaryId));
-    await worker!.close();await startWorker();await action(primaryId,"resume");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
+    await worker!.close();await startWorker();await web.request("control.review_workflow",{agentId:secondaryId,version:2,text:"operator workflow three"});await action(primaryId,"resume");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
     await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("RESTORED")));
+    await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:primaryId})).events.some(event=>event.text.includes("operator workflow three")));
     await action(secondaryId,"prompt","escape");await until(async()=>(await list()).agents.every(agent=>agent.state==="failed"));
     assert.equal((await list()).agents.length,2,"a forged control-plane tool cannot launch another agent");
     assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].State.Running,false);

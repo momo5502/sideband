@@ -17,13 +17,18 @@ test("web launch assigns a Docker pair without host harnesses and coordinates bo
   try{
     await worker.connect();await web.connect();
     await worker.request("control.worker",{machine:{id:machineId,name:"Docker only",platform:"win32",harnesses:[],online:true}});
-    await worker.request("control.features",{dockerReviews:[{id:"local",label:"Review pair"}]});
+    await worker.request("control.features",{reviewSetup:true,dockerReviews:[{id:"local",label:"Review pair"}]});
     await assert.rejects(worker.request("control.features",{dockerReviews:[{id:"bad",label:"bad",claudeToken:"never forwarded"}]}));
     await assert.rejects(worker.request("control.launch_review",{}),/authenticated web panel/);
     const launched=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId,profile:"local",name:"review",repository:"https://github.com/example/repo.git",room:"review"});
     const list=()=>web.request<ControlSnapshot>("control.list"),agents=(await list()).agents;
     assert.equal(agents.length,2);assert.equal(new Set(agents.map(agent=>agent.review!.pairId)).size,1);assert.deepEqual(agents.map(agent=>agent.harness).sort(),["claude","omp"]);
     assert.equal(commands[0].method,"launch_review");assert.equal(commands[0].params.ownerId,web.identity!.id);
+    await assert.rejects(worker.request("control.review_workflow",{agentId:launched.primaryId}),/authenticated web panel/);
+    await assert.rejects(worker.request("control.review_build",{machineId,action:"start",profile:"local"}),/authenticated web panel/);
+    await assert.rejects(web.request("control.review_build",{machineId,action:"start",profile:"local",context:"/arbitrary"}),/Unexpected/);
+    await web.request("control.review_workflow",{agentId:launched.primaryId,text:"operator revision",version:1});
+    assert.equal(commands.at(-1).method,"review_workflow");assert.equal(commands.at(-1).params.pairId,launched.pairId);
     const keys=new AgentKeys("scoped"),issue=(id:string)=>worker.request("control.room_credential",{agentId:id,publicKey:keys.identity.publicKey});
     await issue(launched.primaryId);await issue(launched.secondaryId);
     // Fixture publishes completed workspace/session metadata through inventory.

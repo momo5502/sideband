@@ -10,7 +10,7 @@ export type LocalDockerProfile = DockerReviewProfile & { image: string; workflow
 export const dockerProfilesFile = () => join(stateDirectory,"docker-reviews.json");
 export async function boundedFile(path: string, limit: number): Promise<string> {
   const info=await stat(path); if(!info.isFile()||info.size>limit)throw new Error("Docker profile input is not a regular file within its size limit.");
-  const value=await readFile(path,"utf8");if(Buffer.byteLength(value)>limit)throw new Error("Docker profile input exceeded its size limit.");return value;
+  const value=(await readFile(path,"utf8")).replace(/^\uFEFF/,"");if(Buffer.byteLength(value)>limit)throw new Error("Docker profile input exceeded its size limit.");return value;
 }
 export function dockerProfile(input: unknown): LocalDockerProfile {
   const v=fields(input,["id","label","image","workflowFile","claudeTokenFile","ompAuthFile","primaryGithubTokenFile","secondaryGithubTokenFile","memoryMiB","cpus","domains"]);

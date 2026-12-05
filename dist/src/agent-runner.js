@@ -252,6 +252,7 @@ export class AgentRunner {
         });
     }
     deliver(text, roomId) {
+        this.lastWorkflowActivity = Date.now();
         if (this.agent.state === "stopped" || this.closed)
             return;
         if (this.inboxSize >= 100) {
@@ -264,6 +265,7 @@ export class AgentRunner {
             if (this.closed || epoch !== this.roomEpoch || this.client.room?.id !== roomId || !this.driver)
                 return;
             this.record("room", text);
+            this.agent.state = "busy";
             const input = this.recoveryInput(text);
             if (this.driver.deliver)
                 await this.driver.deliver(input);
@@ -351,6 +353,7 @@ export class AgentRunner {
             await this.changeRoom(this.desiredRoom);
         const prompt = launchSpec(this.config.spec).prompt;
         if (prompt) {
+            this.agent.state = "busy";
             if (!this.agent.terminal)
                 this.record("user", prompt);
             await this.driver.prompt(prompt);
@@ -372,6 +375,28 @@ export class AgentRunner {
         if (name === "sideband_room_history")
             return this.client.history();
         throw new Error("Unknown managed room tool.");
+    }
+    workflowEpoch = 0;
+    lastWorkflowActivity = Date.now();
+    get workflowIdle() { return this.workflowEpoch > 0 && this.agent.state === "idle" && !this.inboxSize && Date.now() - this.lastWorkflowActivity >= 10000; }
+    async injectWorkflow(text, epoch = this.workflowEpoch) {
+        const task = this.operations.then(async () => {
+            if (this.closed || this.stopRequested || epoch !== this.workflowEpoch || this.agent.state !== "idle" || this.inboxSize || !this.driver)
+                return false;
+            this.state("busy");
+            try {
+                await this.driver.prompt(this.recoveryInput(text));
+                this.record("state", "Delivered the current review workflow.");
+                return true;
+            }
+            catch (error) {
+                if (this.agent.state === "busy")
+                    this.state("idle");
+                throw error;
+            }
+        });
+        this.operations = task.then(() => { }, () => { });
+        return task;
     }
     async startHarness() {
         if (this.closed || this.stopRequested)
@@ -416,6 +441,7 @@ export class AgentRunner {
             throw error;
         }
         this.sessionFile = driver.sessionFile;
+        this.workflowEpoch++;
         await this.checkpoint();
         if (!this.closed && !this.stopRequested && this.agent.state === "starting")
             this.state("idle");
@@ -468,6 +494,8 @@ export class AgentRunner {
                 const text = params.text;
                 if (typeof text !== "string" || !text.trim() || text.length > 16000)
                     throw new Error("Invalid instructions.");
+                this.lastWorkflowActivity = Date.now();
+                this.agent.state = "busy";
                 if (!this.agent.terminal)
                     this.record("user", text);
                 await this.driver.prompt(this.recoveryInput(text));

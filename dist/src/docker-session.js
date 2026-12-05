@@ -219,7 +219,7 @@ export class DockerReviewSession {
         try {
             await this.start();
             const secrets = await reviewSecrets(this.profile, driver.role);
-            const result = await this.request("start", driver.id, { ...options, role: driver.role, secrets, instructions: this.instructions }, STARTUP_TIMEOUT_MS);
+            const result = await this.request("start", driver.id, { ...options, role: driver.role, secrets, instructions: typeof this.instructions === "function" ? this.instructions() : this.instructions }, STARTUP_TIMEOUT_MS);
             if (typeof result?.sessionFile !== "string" || !result.sessionFile || result.sessionFile.length > 4096)
                 throw new Error("Container harness did not expose a resumable session.");
             return result.sessionFile;

@@ -17,7 +17,7 @@ export function Status({ state, label = false }: { state: string; label?: boolea
 export function Brand() { return <><span className="brand-mark"><Signal size={18} strokeWidth={2} /></span><span>Sideband</span></>; }
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function Sidebar({ store, state, close, onNew, onJoin, onSettings }: { store: BrowserWorkspace; state: WorkspaceState; close(): void; onNew(): void; onJoin(): void; onSettings(): void }) {
+export function Sidebar({ store, state, close, onNew, onReview=onNew, onJoin, onSettings }: { store: BrowserWorkspace; state: WorkspaceState; close(): void; onNew(): void; onReview?():void; onJoin(): void; onSettings(): void }) {
   const [search, setSearch] = useState("");
   const build = state.control.updates?.current;
   const query = search.trim().toLowerCase(), agents = state.control.agents.filter(agent => !agent.archived), failed = agents.filter(agent => agent.state === "failed" && !agent.external).length;
@@ -44,6 +44,7 @@ export function Sidebar({ store, state, close, onNew, onJoin, onSettings }: { st
           <span className="nav-icon"><Bot size={18} />{failed > 0 && <Status state="failed" />}</span><span className="row-copy"><span className="row-name">Agents</span></span><span className="agent-count">{agents.length}</span>
         </button>
         <Button id="new-agent" variant="ghost" icon aria-label="New agent" title="New agent" onClick={onNew}><Plus size={16} /></Button>
+      <Button id="new-review-pair" variant="ghost" className="nav-add" onClick={onReview}><Plus size={13}/>New reviewer pair</Button>
       </section>
     </nav>
     <div className="sidebar-footer"><div className="user-row">{state.identity && <Avatar identity={state.identity} small />}<div className="user-copy"><strong>{state.identity ? identityLabel(state.identity) : "Connecting"}</strong>

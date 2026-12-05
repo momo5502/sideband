@@ -8,6 +8,8 @@ import { allRooms, Brand, repositoryName, Status } from "./browser-views.js";
 import type { Room } from "./room-protocol.js";
 import type { ManagedAgent, LaunchSpec, HarnessName, Machine, ModelCatalog, FolderListing } from "./orchestration-protocol.js";
 import { Updates } from "./browser-updates.js";
+import {WorkflowInput,ReviewerBuildPanel} from "./browser-review.js";
+import {daybreakModel} from "./reviewer-options.js";
 
 function RoomPicker({ rooms, value, onChange, id, allowNone = true }: { rooms: Room[]; value: string; onChange(value: string): void; id: string; allowNone?: boolean }) {
   const [creating, setCreating] = useState(false);
@@ -60,32 +62,38 @@ function FolderPicker({ machine, store, value, onChange }: { machine?: Machine; 
     </section>}<ErrorMessage text={error} />
   </Field>;
 }
-export function NewAgent(props:{state:WorkspaceState;store:BrowserWorkspace;close():void;initial?:ManagedAgent}){
-  const [review,setReview]=useState(!!props.initial?.review);
+export function NewAgent(props:{state:WorkspaceState;store:BrowserWorkspace;close():void;initial?:ManagedAgent;reviewOnly?:boolean}){
+  const [review,setReview]=useState(!!props.reviewOnly||!!props.initial?.review);
   return review?<NewReviewPair {...props} individual={()=>setReview(false)}/>:<NewHostAgent {...props} docker={()=>setReview(true)}/>;
 }
 function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceState;store:BrowserWorkspace;close():void;individual():void;initial?:ManagedAgent}){
   const [machine,setMachine]=useState(()=>state.control.machines.find(row=>row.online&&row.dockerReviews?.length)?.id??""),[profile,setProfile]=useState(initial?.review?.profile??"");
   const [room,setRoom]=useState(initial?.room??state.joined.find(row=>row.id===state.lastRoom)?.name??""),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const selected=state.control.machines.find(row=>row.id===machine&&row.online),profiles=selected?.dockerReviews??[],chosen=profiles.some(row=>row.id===profile)?profile:profiles[0]?.id??"";
+  const [workflow,setWorkflow]=useState(""),[models,setModels]=useState<ModelCatalog>(),[model,setModel]=useState(""),[modelError,setModelError]=useState("");
+  const ready=profiles.find(row=>row.id===chosen)?.ready!==false;
+  useEffect(()=>{let active=true;setModels(undefined);setModel("");setModelError("");if(selected?.reviewSetup&&chosen&&ready)void store.reviewerModels(machine,chosen).then(catalog=>{if(active){setModels(catalog);setModel(previous=>previous||daybreakModel(catalog.models)||"");}}).catch(error=>{if(active)setModelError(error.message);});return()=>{active=false;};},[machine,chosen,ready,selected?.reviewSetup,store]);
+  useEffect(()=>{if(initial?.review)void store.reviewWorkflow(initial.id).then(document=>setWorkflow(document.text)).catch(()=>{});},[initial?.id,store]);
   useEffect(()=>{if(!machine){const first=state.control.machines.find(row=>row.online&&row.dockerReviews?.length);if(first)setMachine(first.id);}},[machine,state.control.machines]);
   return <Modal id="new-review-dialog" open onOpenChange={open=>{if(!open&&!busy)close();}} title="New Docker review pair" description="Claude Code and OMP share one checkout and analysis cache. Stop, resume and archive apply to the whole pair.">
     <Field label="Launch type" htmlFor="review-type"><select id="review-type" className="select" value="review" disabled={busy} onChange={()=>individual()}><option value="agent">Individual agent</option><option value="review">Docker review pair</option></select></Field>
     <form id="review-launch-form" onSubmit={event=>{
       event.preventDefault();if(busy||!selected||!chosen||!room.trim())return;const form=new FormData(event.currentTarget);setBusy(true);setError("");
-      void store.launchReview({machineId:machine,profile:chosen,name:String(form.get("name")??"").trim(),room:room.trim(),repository:String(form.get("repository")??"").trim(),
+      void store.launchReview({machineId:machine,profile:chosen,name:String(form.get("name")??"").trim(),room:room.trim(),repository:String(form.get("repository")??"").trim(),workflow,
         ...(form.get("primaryModel")?{primaryModel:String(form.get("primaryModel")).trim()}:{}),...(form.get("secondaryModel")?{secondaryModel:String(form.get("secondaryModel")).trim()}:{}),...(form.get("prompt")?{prompt:String(form.get("prompt")).trim()}:{}),
       }).then(close).catch(error=>setError(error instanceof Error?error.message:"Review launch failed.")).finally(()=>setBusy(false));
     }}>
       <Field label="Run on" htmlFor="review-machine"><select id="review-machine" className="select" required value={machine} onChange={event=>{setMachine(event.target.value);setProfile("");}}><option value="" disabled>Choose a machine</option>{state.control.machines.map(row=><option key={row.id} value={row.id} disabled={!row.online}>{row.name}{!row.online?" — offline":""}</option>)}</select></Field>
-      <Field label="Review profile" htmlFor="review-profile" hint="The worker profile supplies the image, credentials, workflow and resource limits."><select id="review-profile" className="select" required value={chosen} disabled={!profiles.length} onChange={event=>setProfile(event.target.value)}>{!profiles.length&&<option value="">No Docker review profile configured</option>}{profiles.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}</select></Field>
-      {!profiles.length&&<p className="field-hint mb-4">Configure docker-reviews.json in the worker's directory and build the current reviewer image, then restart its worker. <a href="https://github.com/momo5502/sideband/blob/main/containers/reviewer/README.md" target="_blank" rel="noreferrer">Setup instructions</a></p>}
+      <Field label="Review profile" htmlFor="review-profile" hint="The worker profile supplies credentials and resource limits. You supply the workflow below."><select id="review-profile" className="select" required value={chosen} disabled={!profiles.length} onChange={event=>setProfile(event.target.value)}>{!profiles.length&&<option value="">No Docker review profile configured</option>}{profiles.map(row=><option key={row.id} value={row.id}>{row.label}{row.ready===false?" — image needs building":""}</option>)}</select></Field>
+      {selected&&chosen&&<ReviewerBuildPanel machine={selected} profile={chosen} store={store}/>}
+      {!profiles.length&&<p className="field-hint mb-4">Configure docker-reviews.json in the worker's directory and restart its worker. You can then build the image here. <a href="https://github.com/momo5502/sideband/blob/main/containers/reviewer/README.md" target="_blank" rel="noreferrer">Setup instructions</a></p>}
       <Field label="Pair name" htmlFor="review-name" hint="Creates NAME-primary and NAME-secondary."><input id="review-name" className="input" name="name" required maxLength={50} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" defaultValue={initial?.name.replace(/-(primary|secondary)$/,"")} placeholder="review"/></Field>
       <Field label="Repository" htmlFor="review-repository" hint="HTTPS URL. Only primary prepares and changes the shared checkout."><input id="review-repository" className="input" name="repository" type="url" required maxLength={2048} defaultValue={initial?.repository} placeholder="https://github.com/owner/repository.git"/></Field>
       <Field label="Room" htmlFor="review-room"><RoomPicker id="review-room" rooms={allRooms(state)} value={room} onChange={setRoom} allowNone={false}/></Field>
-      <div className="form-grid"><Field label="Claude model" htmlFor="review-primary-model"><input id="review-primary-model" name="primaryModel" className="input" maxLength={256} placeholder="Harness default"/></Field><Field label="OMP model" htmlFor="review-secondary-model" hint="Choose provider/model for the exported account. Empty uses OMP’s clean-install default."><input id="review-secondary-model" name="secondaryModel" className="input" maxLength={256} placeholder="provider/model"/></Field></div>
+      <WorkflowInput value={workflow} onChange={setWorkflow}/>
+      <div className="form-grid"><Field label="Claude model" htmlFor="review-primary-model" hint="opus follows the latest Opus available to your Claude Code account."><input id="review-primary-model" name="primaryModel" className="input" maxLength={256} defaultValue="opus" required/></Field><Field label="OMP model" htmlFor="review-secondary-model" hint={modelError||(!model&&models?"Daybreak Blue was not found. Choose an available model or enter its exact selector.":"Daybreak Blue is selected from this profile’s available catalog. You can override it.")}><input id="review-secondary-model" name="secondaryModel" className="input" maxLength={256} placeholder="provider/model" list="review-omp-models" value={model} onChange={event=>setModel(event.target.value)} required/><datalist id="review-omp-models">{models?.models.map(model=><option key={model.id} value={model.id}>{model.label}</option>)}</datalist></Field></div>
       <Field label="Initial instructions (optional)" htmlFor="review-prompt"><textarea id="review-prompt" name="prompt" className="textarea" rows={3} maxLength={16000} placeholder="Leave empty to wait for messages in the review room."/></Field>
-      <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-launch" type="submit" variant="primary" disabled={busy||!selected||!chosen||!room.trim()}>{busy?<Spinner/>:<Plus size={15}/>}Launch review pair</Button></div>
+      <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-launch" type="submit" variant="primary" disabled={busy||!selected?.reviewSetup||!chosen||!room.trim()||!workflow.trim()||new TextEncoder().encode(workflow).length>61440||!model.trim()||!ready}>{busy?<Spinner/>:<Plus size={15}/>}Launch review pair</Button></div>
     </form>
   </Modal>;
 }

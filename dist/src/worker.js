@@ -18,6 +18,9 @@ import { presenceKey, readPluginPresence } from "./plugin-presence.js";
 import { requestPlugin } from "./plugin-control.js";
 import { loadDockerProfiles, reviewRepository } from "./docker-profiles.js";
 import { dockerCommand, inspectReviewImage } from "./docker-session.js";
+import { ReviewWorkflows, workflowText } from "./review-workflow.js";
+import { ReviewerBuild, reviewerPackage } from "./reviewer-build.js";
+import { reviewerModels } from "./reviewer-models.js";
 export class Worker {
     options;
     models;
@@ -28,6 +31,10 @@ export class Worker {
     discoveryControl = false;
     roomCredentialSupport = false;
     dockerSupport = false;
+    reviewSetup = false;
+    reviewerBuild;
+    reviewQuery;
+    reviewCatalogs = new Map();
     dockerProfiles = new Map();
     discovering;
     client;
@@ -72,6 +79,7 @@ export class Worker {
             this.discoveryControl = false;
             this.roomCredentialSupport = false;
             this.dockerSupport = false;
+            this.reviewSetup = false;
             const { dockerReviews: _reviews, ...baseMachine } = this.machine;
             let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
@@ -84,6 +92,7 @@ export class Worker {
                 this.renameSupport = response.capabilities?.rename === true;
                 this.roomCredentialSupport = response.capabilities?.roomCredentials === true;
                 this.dockerSupport = response.capabilities?.dockerReviews === true;
+                this.reviewSetup = response.capabilities?.reviewSetup === true;
             }
             catch (original) {
                 let error = original;
@@ -122,7 +131,7 @@ export class Worker {
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
             if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.machine.dockerReviews ?? [] } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -147,6 +156,7 @@ export class Worker {
         return { ...credential, profile: { server: this.options.profile.server, password: credential.password } };
     }
     wireUpdate() { return { ...this.machine.update, plugins: this.machine.update.plugins.filter(plugin => this.piSupport || plugin.harness !== "pi") }; }
+    reviewProfiles() { return (this.machine.dockerReviews ?? []).map(({ id, label, ready }) => ({ id, label, ...(this.reviewSetup ? { ready } : {}) })); }
     discover() {
         if (!this.discoverySupport || this.discovering || this.closing || !this.store)
             return;
@@ -224,14 +234,12 @@ export class Worker {
             if (profiles.length) {
                 if ((await dockerCommand(["info", "--format", "{{.OSType}}"], this.probes.signal)).trim() !== "linux")
                     throw new Error("Docker reviews require the Linux container engine.");
+                const { version } = await reviewerPackage(this.options.entry);
                 for (const profile of profiles) {
-                    try {
-                        await inspectReviewImage(profile.image, this.probes.signal);
-                        this.dockerProfiles.set(profile.id, profile);
-                    }
-                    catch (error) {
-                        this.options.onError?.(error);
-                    }
+                    const override = this.store.registry.get("review-image", profile.id);
+                    if (override?.source === profile.image)
+                        profile.image = `sideband-reviewer:sideband-${version}`;
+                    this.dockerProfiles.set(profile.id, profile);
                 }
             }
         }
@@ -239,7 +247,35 @@ export class Worker {
             if (!this.closing)
                 this.options.onError?.(error);
         }
-        this.machine.dockerReviews = [...this.dockerProfiles.values()].map(({ id, label }) => ({ id, label }));
+        this.machine.dockerReviews = [];
+        for (const { id, label, image } of this.dockerProfiles.values()) {
+            let ready = false;
+            try {
+                await inspectReviewImage(image, this.probes.signal);
+                ready = true;
+            }
+            catch { }
+            this.machine.dockerReviews.push({ id, label, ready });
+        }
+        this.reviewerBuild = new ReviewerBuild(this.options.entry, this.machine.id, join(this.root, ".reviewer-build"), async () => {
+            await this.store.registry.change(() => this.store.registry.put("meta", "review-build-active", { owner: this.owner }));
+            if ((await dockerCommand(["ps", "--filter", `label=sideband.machine=${this.machine.id}`, "--filter", "label=sideband.pair", "--format", "{{.ID}}"], this.probes.signal)).trim())
+                throw new Error("Stop running reviewer pairs on this worker before building an image.");
+        }, async (id, image) => {
+            const profile = this.dockerProfiles.get(id);
+            const originals = await loadDockerProfiles(this.options.dockerProfiles ?? join(this.root, "docker-reviews.json")), source = originals.find(row => row.id === id)?.image;
+            if (!source)
+                throw new Error("The Docker profile changed during the build. Restart the worker.");
+            await this.store.registry.change(() => this.store.registry.put("review-image", id, { source }));
+            profile.image = image;
+            this.reviewCatalogs.delete(id);
+            const advertised = this.machine.dockerReviews.find(row => row.id === id);
+            if (advertised)
+                advertised.ready = true;
+            if (this.client.state === "on" && this.dockerSupport)
+                await this.client.request("control.features", { dockerReviews: this.reviewProfiles() });
+        }, () => this.store.registry.change(() => { if (this.store.registry.get("meta", "review-build-active")?.owner === this.owner)
+            this.store.registry.remove("meta", "review-build-active"); }));
         this.machine.terminal = terminalLauncher()?.kind ?? "none";
         if (this.closing)
             return;
@@ -364,12 +400,63 @@ export class Worker {
     }
     async command(command) {
         try {
+            if (command.method === "review_build" || command.method === "review_models") {
+                if (!this.reviewSetup || !this.reviewerBuild)
+                    throw new Error("Update this worker and server for reviewer setup.");
+                const { action, profile: id } = command.params;
+                if (Object.keys(command.params).some(key => !["action", "profile"].includes(key)))
+                    throw new Error("Invalid reviewer setup request.");
+                const profile = this.dockerProfiles.get(String(id));
+                let result;
+                if (command.method === "review_models") {
+                    if (!profile)
+                        throw new Error("Choose a configured review profile.");
+                    const cached = this.reviewCatalogs.get(profile.id);
+                    if (cached && Date.now() - cached.at < 300000)
+                        result = cached;
+                    else {
+                        if (this.reviewQuery && this.reviewQuery.id !== profile.id)
+                            throw new Error("Another review profile is discovering models. Try again shortly.");
+                        if (!this.reviewQuery) {
+                            const task = reviewerModels(this.options.entry, profile, this.probes.signal).then(catalog => { this.reviewCatalogs.set(profile.id, catalog); return catalog; }).finally(() => { this.reviewQuery = undefined; });
+                            this.reviewQuery = { id: profile.id, task };
+                        }
+                        result = await this.reviewQuery.task;
+                    }
+                }
+                else if (action === "status")
+                    result = this.reviewerBuild.state;
+                else if (action === "cancel")
+                    result = await this.reviewerBuild.cancel();
+                else if (action === "start" && profile)
+                    result = this.reviewerBuild.start(profile.id);
+                else
+                    throw new Error("Invalid reviewer image action.");
+                await this.client.request("control.reply", { id: command.id, result });
+                return;
+            }
+            if (command.method === "review_workflow") {
+                const { pairId, text, version } = command.params;
+                if (typeof pairId !== "string" || Object.keys(command.params).some(key => !["pairId", "text", "version"].includes(key)))
+                    throw new Error("Invalid workflow request.");
+                const saved = this.store.registry.get("docker-review", pairId);
+                if (!saved)
+                    throw new Error("No saved reviewer pair exists on this worker.");
+                const documents = new ReviewWorkflows(this.store.registry);
+                await documents.initialize(pairId, saved.workflow);
+                const result = text !== undefined ? await documents.save(pairId, text, Number(version)) : documents.get(pairId);
+                await this.client.request("control.reply", { id: command.id, result });
+                return;
+            }
             if (command.method === "launch_review") {
                 if (!this.dockerSupport)
                     throw new Error("Update the server before launching Docker reviews.");
+                if (this.reviewerBuild?.state.phase === "building")
+                    throw new Error("Wait for the reviewer image build before launching a pair.");
                 const { pairId, ownerId, agents, profile: profileId } = command.params;
-                if (typeof pairId !== "string" || !/^[a-f0-9-]{36}$/.test(pairId) || typeof ownerId !== "string" || !Array.isArray(agents) || agents.length !== 2 || Object.keys(command.params).some(key => !["pairId", "ownerId", "agents", "profile"].includes(key)))
+                if (typeof pairId !== "string" || !/^[a-f0-9-]{36}$/.test(pairId) || typeof ownerId !== "string" || !Array.isArray(agents) || agents.length !== 2 || Object.keys(command.params).some(key => !["pairId", "ownerId", "agents", "profile", "workflow"].includes(key)))
                     throw new Error("Invalid Docker review launch.");
+                const workflow = command.params.workflow === undefined ? undefined : workflowText(command.params.workflow);
                 const profile = this.dockerProfiles.get(String(profileId));
                 if (!profile)
                     throw new Error("Configure a current reviewer image and worker-local Docker profile, then restart the worker.");
@@ -380,7 +467,7 @@ export class Worker {
                     throw new Error("Invalid Docker review assignments.");
                 let launched = this.launches.get(pairId);
                 if (!launched) {
-                    launched = this.spawnReview({ profile: this.options.profile, root: this.root, machineId: this.machine.id, machineName: this.machine.name, pairId, ownerId, agents: checked, dockerProfile: profile, entry: this.options.entry });
+                    launched = this.spawnReview({ profile: this.options.profile, root: this.root, machineId: this.machine.id, machineName: this.machine.name, pairId, ownerId, agents: checked, dockerProfile: profile, entry: this.options.entry, workflow });
                     this.launches.set(pairId, launched);
                 }
                 await this.client.request("control.reply", { id: command.id, result: await launched });
@@ -513,6 +600,8 @@ export class Worker {
         }
     }
     resumeReview(record) {
+        if (this.reviewerBuild?.state.phase === "building")
+            return Promise.reject(new Error("Wait for the reviewer image build before resuming a pair."));
         const pairId = record.agent.review.pairId, existing = this.recovering.get(pairId);
         if (existing)
             return existing;
@@ -591,7 +680,7 @@ export class Worker {
             clearInterval(this.inventoryTimer);
         if (this.leaseTimer)
             clearInterval(this.leaseTimer);
-        await Promise.all([disconnected, this.models.close()]);
+        await Promise.all([disconnected, this.models.close(), this.reviewerBuild?.cancel(), this.reviewQuery?.task.catch(() => { })]);
         await this.inventory?.catch(() => { });
         await this.discovering;
         await Promise.allSettled([...this.recovering.values()]);

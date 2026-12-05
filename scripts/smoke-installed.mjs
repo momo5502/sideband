@@ -14,6 +14,12 @@ const root = resolve(process.argv[2] ?? ".cache/install-check/node_modules/sideb
 const entry = process.argv[3] ? resolve(process.argv[3]) : join(root, "dist/src/cli.js");
 for (const asset of ["sideband.cjs", "sideband-omp.cjs", "sideband-pi.cjs", "src/pi-model-probe.js", "src/server-worker.js", "src/local-run.js", "src/plugin-install.js", "src/plugin-presence.js", "src/plugin-control.js", "THIRD_PARTY_NOTICES.txt"]) await access(join(root, "dist", asset));
 const { RoomClient } = await import(pathToFileURL(join(root, "dist/src/room-client.js")).href);
+const {reviewerContext,reviewerPackage}=await import(pathToFileURL(join(root,"dist/src/reviewer-build.js")).href);
+const buildCheck=await mkdtemp(join(tmpdir(),"sideband-installed-context-"));
+try{
+  const {root:packageRoot}=await reviewerPackage(join(root,"dist/src/cli.js"));await reviewerContext(packageRoot,buildCheck);
+  await access(join(root,"containers/reviewer/probe-models.mjs"));
+}finally{assert.ok(buildCheck.startsWith(join(tmpdir(),"sideband-installed-context-")));await rm(buildCheck,{recursive:true,force:true});}
 const { BrowserRoomClient } = await import(pathToFileURL(join(root, "dist/src/browser-protocol.js")).href);
 const { default: NodeWebSocket } = await import("ws");
 const state = await mkdtemp(join(tmpdir(), "sideband-smoke-server-"));

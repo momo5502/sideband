@@ -8,7 +8,7 @@ export async function boundedFile(path, limit) {
     const info = await stat(path);
     if (!info.isFile() || info.size > limit)
         throw new Error("Docker profile input is not a regular file within its size limit.");
-    const value = await readFile(path, "utf8");
+    const value = (await readFile(path, "utf8")).replace(/^\uFEFF/, "");
     if (Buffer.byteLength(value) > limit)
         throw new Error("Docker profile input exceeded its size limit.");
     return value;

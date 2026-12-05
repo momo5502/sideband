@@ -176,12 +176,13 @@ export class AgentRunner {
     });
   }
   private deliver(text: string, roomId: string): void {
+    this.lastWorkflowActivity=Date.now();
     if (this.agent.state === "stopped" || this.closed) return;
     if (this.inboxSize >= 100) { this.record("error", "Room delivery backlog is full; inspect room history for missed messages."); return; }
     const epoch = this.roomEpoch; this.inboxSize++;
     this.inbox = this.inbox.then(async () => {
       if (this.closed || epoch !== this.roomEpoch || this.client.room?.id !== roomId || !this.driver) return;
-      this.record("room", text); const input = this.recoveryInput(text); if (this.driver.deliver) await this.driver.deliver(input); else await this.driver.prompt(input);
+      this.record("room", text);this.agent.state="busy"; const input = this.recoveryInput(text); if (this.driver.deliver) await this.driver.deliver(input); else await this.driver.prompt(input);
     }).catch(error => this.record("error", errorText(error))).finally(() => { this.inboxSize--; });
   }
   async start(): Promise<void> {
@@ -244,7 +245,7 @@ export class AgentRunner {
     if (this.closed || this.stopRequested) return;
     if (this.desiredRoom) await this.changeRoom(this.desiredRoom);
     const prompt = launchSpec(this.config.spec).prompt;
-    if (prompt) { if (!this.agent.terminal) this.record("user", prompt); await this.driver!.prompt(prompt); }
+    if (prompt) { this.agent.state="busy";if (!this.agent.terminal) this.record("user", prompt); await this.driver!.prompt(prompt); }
   }
   private async tool(name: string, args: unknown): Promise<unknown> {
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Invalid tool arguments.");
@@ -257,6 +258,17 @@ export class AgentRunner {
     if (name === "sideband_room_members") return this.client.members();
     if (name === "sideband_room_history") return this.client.history();
     throw new Error("Unknown managed room tool.");
+  }
+  workflowEpoch=0;
+  private lastWorkflowActivity=Date.now();
+  get workflowIdle(){return this.workflowEpoch>0&&this.agent.state==="idle"&&!this.inboxSize&&Date.now()-this.lastWorkflowActivity>=10000;}
+  async injectWorkflow(text:string,epoch=this.workflowEpoch):Promise<boolean>{
+    const task=this.operations.then(async()=>{
+      if(this.closed||this.stopRequested||epoch!==this.workflowEpoch||this.agent.state!=="idle"||this.inboxSize||!this.driver)return false;
+      this.state("busy");
+      try{await this.driver.prompt(this.recoveryInput(text));this.record("state","Delivered the current review workflow.");return true;}
+      catch(error){if((this.agent.state as string)==="busy")this.state("idle");throw error;}
+    });this.operations=task.then(()=>{},()=>{});return task;
   }
   private async startHarness(): Promise<void> {
     if (this.closed || this.stopRequested) throw new Error("Runner is stopped.");
@@ -285,7 +297,7 @@ export class AgentRunner {
     this.driver = driver;
     try { await driver.start({ model: this.agent.model, effort: this.agent.effort, resume: this.sessionFile }); }
     catch (error) { await driver.stop().catch(() => {}); if (!this.closed && !this.stopRequested) this.state("failed", error); throw error; }
-    this.sessionFile = driver.sessionFile;
+    this.sessionFile = driver.sessionFile;this.workflowEpoch++;
     await this.checkpoint();
     if (!this.closed && !this.stopRequested && this.agent.state === "starting") this.state("idle");
     await this.publishState();
@@ -316,7 +328,7 @@ export class AgentRunner {
       case "prompt": {
         if (!this.driver || !["idle", "busy"].includes(this.agent.state)) throw new Error("Resume the agent before sending instructions.");
         const text = params.text; if (typeof text !== "string" || !text.trim() || text.length > 16000) throw new Error("Invalid instructions.");
-        if (!this.agent.terminal) this.record("user", text); await this.driver.prompt(this.recoveryInput(text)); return { accepted: true };
+        this.lastWorkflowActivity=Date.now();this.agent.state="busy";if (!this.agent.terminal) this.record("user", text); await this.driver.prompt(this.recoveryInput(text)); return { accepted: true };
       }
       case "interrupt": if (!this.driver) throw new Error("Agent is not running."); await this.driver.interrupt(); return { interrupted: true };
       case "room": if (typeof params.room !== "string" || params.room.length > 100) throw new Error("Invalid room."); await this.changeRoom(params.room); return { room: this.agent.room };

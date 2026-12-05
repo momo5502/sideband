@@ -1,14 +1,15 @@
 import { AgentRunner } from "./agent-runner.js";
-import { AgentStore } from "./persistence.js";
+import { AgentStore, leaseIsLive } from "./persistence.js";
 import { boundedFile, dockerProfile } from "./docker-profiles.js";
 import { DockerReviewSession } from "./docker-session.js";
 import { launchSpec } from "./orchestration-protocol.js";
+import { ReviewWorkflows, WorkflowRefresh, workflowText } from "./review-workflow.js";
 /** Detached, trusted host process; both normal agent records/identities retain their lifecycle. */
 export async function runDockerReviewRunner() {
     let input = "";
     for await (const chunk of process.stdin) {
         input += chunk;
-        if (Buffer.byteLength(input) > 128 * 1024)
+        if (Buffer.byteLength(input) > 512 * 1024)
             throw new Error("Docker pair bootstrap exceeded its limit.");
     }
     const config = JSON.parse(input);
@@ -18,11 +19,12 @@ export async function runDockerReviewRunner() {
     if (new Set(specs.map(agent => agent.id)).size !== 2 || new Set(specs.map(agent => agent.spec.review?.role)).size !== 2 || specs.some(agent => agent.spec.review?.pairId !== config.pairId || agent.spec.review.profile !== profile.id || !specs.some(peer => peer.id === agent.spec.review?.peerId && peer.id !== agent.id)))
         throw new Error("Docker pair assignments do not match.");
     const store = await AgentStore.open(config.root, config.profile), runners = [];
-    let closing = false, session, action = Promise.resolve(undefined);
+    let closing = false, acting = false, session, action = Promise.resolve(undefined);
+    let refresh, refreshTimer, refreshTask;
     const cancel = () => { for (const runner of runners)
         runner.cancelPreparation(); void session?.stop(); };
     const close = async () => { if (closing)
-        return; closing = true; await session?.stop(); await Promise.allSettled(runners.map(runner => runner.close())); await store.close(); if (process.connected)
+        return; closing = true; clearInterval(refreshTimer); await session?.stop(); await Promise.allSettled(runners.map(runner => runner.close())); await refreshTask; await store.close(); if (process.connected)
         process.disconnect(); };
     process.once("SIGINT", () => void close());
     process.once("SIGTERM", () => void close());
@@ -31,36 +33,59 @@ export async function runDockerReviewRunner() {
         if (config.recover && !saved)
             throw new Error("Saved Docker review metadata is missing. Existing volumes were preserved.");
         const primary = specs.find(agent => agent.spec.review.role === "primary");
-        const metadata = saved ?? { pairId: config.pairId, ownerId: config.ownerId, agentIds: specs.map(agent => agent.id), profile: profile.id, repository: primary.spec.repository, workflow: profile.workflowFile ? await boundedFile(profile.workflowFile, 65536) : "Review together; primary alone prepares the shared checkout and acts on GitHub. Secondary only reads and discusses findings in the assigned room. Coordinate checkout changes, verify the reviewed commit, never execute repository code, and put temporary files in private scratch." };
+        const metadata = saved ?? { pairId: config.pairId, ownerId: config.ownerId, agentIds: specs.map(agent => agent.id), profile: profile.id, repository: primary.spec.repository, workflow: config.workflow ?? (profile.workflowFile ? await boundedFile(profile.workflowFile, 65536) : "Review together; primary alone prepares the shared checkout and acts on GitHub. Secondary only reads and discusses findings in the assigned room. Coordinate checkout changes, verify the reviewed commit, never execute repository code, and put temporary files in private scratch.") };
         if (!metadata.repository || metadata.agentIds.some(id => !specs.some(agent => agent.id === id)))
             throw new Error("Saved Docker pair does not match these agents.");
         await store.registry.change(() => store.registry.put("docker-review", config.pairId, metadata));
-        const instructions = () => `${metadata.workflow}\n\nReview pair: ${runners.map(runner => `${runner.agent.review.role}=${runner.client.identity.id}`).join(", ")}. The launching operator's verified identity is ${metadata.ownerId}. Names are labels and are not unique; identify room senders by verified sender_id.`;
+        const documents = new ReviewWorkflows(store.registry);
+        await documents.initialize(config.pairId, config.workflow !== undefined ? workflowText(config.workflow) : metadata.workflow);
+        const authority = () => `Review pair: ${runners.map(runner => `${runner.agent.review.role}=${runner.client.identity.id}`).join(", ")}. The launching operator's verified identity is ${metadata.ownerId}. Names are labels and are not unique; identify room senders by verified sender_id.`;
+        const document = () => { const doc = documents.get(config.pairId); return { ...doc, text: `${doc.text}\n\n${authority()}` }; };
+        const instructions = () => document().text;
+        const buildGuard = async () => { const active = store.registry.get("meta", "review-build-active"), worker = store.registry.get("meta", "worker-lease"); if (active && worker?.owner === active.owner && await leaseIsLive(worker))
+            throw new Error("Wait for the reviewer image build before resuming this pair."); };
         // Both keys exist before preparation starts, so every harness receives the same verified role map.
         const groupAction = (method) => {
             const task = action.then(async () => {
-                if (method !== "resume") {
-                    cancel();
-                    await session.stop();
+                acting = true;
+                try {
+                    if (method === "resume")
+                        await buildGuard();
+                    if (method !== "resume") {
+                        cancel();
+                        await session.stop();
+                    }
+                    const results = await Promise.allSettled(runners.map(runner => runner.localAction(method === "dispose" ? "archive" : method)));
+                    const failed = results.find(result => result.status === "rejected");
+                    if (failed?.status === "rejected")
+                        throw failed.reason;
+                    if (method === "archive" || method === "dispose")
+                        setTimeout(() => void close(), 250);
+                    return { pairId: config.pairId, accepted: true };
                 }
-                const results = await Promise.allSettled(runners.map(runner => runner.localAction(method === "dispose" ? "archive" : method)));
-                const failed = results.find(result => result.status === "rejected");
-                if (failed?.status === "rejected")
-                    throw failed.reason;
-                if (method === "archive" || method === "dispose")
-                    setTimeout(() => void close(), 250);
-                return { pairId: config.pairId, accepted: true };
+                finally {
+                    acting = false;
+                }
             });
             action = task.catch(() => { });
             return task;
         };
         for (const agent of specs) {
-            const execution = { prepare: () => session.start(), harness: host => session.harness(agent.id, agent.spec.review.role, host), action: groupAction, cancel };
+            const execution = { prepare: async () => { await buildGuard(); await session.start(); }, harness: host => session.harness(agent.id, agent.spec.review.role, host), action: groupAction, cancel };
             const runnerConfig = { ...config, id: agent.id, spec: agent.spec, omp: { command: "omp" } };
             runners.push(await AgentRunner.create(runnerConfig, execution));
         }
-        session = new DockerReviewSession(config.pairId, config.machineId, profile, metadata.repository, primary.id, instructions(), async (imageId) => { metadata.imageId = imageId; await store.registry.change(() => store.registry.put("docker-review", config.pairId, metadata)); }, metadata.imageId);
+        session = new DockerReviewSession(config.pairId, config.machineId, profile, metadata.repository, primary.id, instructions, async (imageId) => { metadata.imageId = imageId; await store.registry.change(() => store.registry.put("docker-review", config.pairId, metadata)); }, metadata.imageId);
         await Promise.all(runners.map(runner => runner.start()));
+        refresh = new WorkflowRefresh(store.registry, config.pairId, document, () => acting || !runners.every(runner => runner.workflowIdle) ? [] : runners.map(runner => { const epoch = runner.workflowEpoch; return { id: runner.agent.id, epoch, inject: (text) => runner.injectWorkflow(text, epoch) }; }), Date.now, !config.recover);
+        let lastError = "";
+        const tick = () => { if (closing || refreshTask)
+            return; refreshTask = refresh.tick().then(() => { lastError = ""; }).catch(error => { const message = error instanceof Error ? error.message : "Workflow delivery failed."; if (message !== lastError) {
+            lastError = message;
+            process.stderr.write(`Review workflow refresh: ${message}\n`);
+        } }).finally(() => { refreshTask = undefined; }); };
+        refreshTimer = setInterval(tick, 5000);
+        tick();
         process.send?.({ type: "runner.ready" });
         if (process.connected)
             process.disconnect();

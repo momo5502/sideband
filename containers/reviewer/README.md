@@ -115,11 +115,13 @@ requirement for every kernel build. The tiny smoke uses a 1 GiB heap under its
 
 ## Launch from the web panel
 
-Build the image above on the worker machine; Sideband never pulls an arbitrary
-image supplied by the browser. Restart the worker after creating
+Create the profile below, restart the worker, then use **New reviewer pair →
+Build reviewer image** on the selected machine. You can also build manually with
+the command above. Sideband never accepts a Dockerfile, build context or image URL
+from the browser. Restart the worker after creating
 `docker-reviews.json` in its workspace root (by default `~/.sideband/workspaces`,
 or the directory passed to `worker --directory` / `server --worker-directory`).
-Only profile IDs and labels are advertised to the server.
+Only profile IDs, labels and image readiness are advertised to the server.
 
 Example for a Windows worker running Docker's Linux engine:
 
@@ -129,7 +131,6 @@ Example for a Windows worker running Docker's Linux engine:
     "id": "sogen",
     "label": "Sogen reviewers",
     "image": "sideband-reviewer:local",
-    "workflowFile": "C:/review-config/sogen-review-workflow.md",
     "claudeTokenFile": "C:/review-secrets/claude-token.txt",
     "ompAuthFile": "C:/review-secrets/omp-auth.json",
     "primaryGithubTokenFile": "C:/review-secrets/github-write.txt",
@@ -143,34 +144,67 @@ Example for a Windows worker running Docker's Linux engine:
 Use absolute local paths on Linux/macOS too. Protect those files with your OS's
 file permissions; never commit them or put them in the image/build context.
 Generate a dedicated Claude Code token with `claude setup-token`, and save just
-the token in `claudeTokenFile`. Export the OMP account you want the reviewer to use
-with `omp auth export > omp-auth.json`; that export is a secret, not a settings file.
+the token in `claudeTokenFile`. `omp auth export` includes **all stored accounts**;
+keep only the intended reviewer credentials in the export. For the Codex subscription
+used by Daybreak Blue, run this yourself in PowerShell (the agent never reads your
+interactive credential store):
+
+```powershell
+$reviewAuth = (omp auth export | Out-String) | ConvertFrom-Json
+$reviewAuth.credentials = @($reviewAuth.credentials | Where-Object provider -eq 'openai-codex')
+$reviewAuth | ConvertTo-Json -Depth 20 | Set-Content -Encoding utf8 C:/review-secrets/omp-auth.json
+Remove-Variable reviewAuth
+```
+
+On Linux/macOS, use `jq` to retain the same provider entries and save UTF-8 JSON.
+If that provider has several accounts, retain only the one(s) intended for review.
+The export is a secret, not a settings file.
 The worker reads only these explicitly configured files at launch/resume. It does
 not inspect your interactive harness login stores. Optional GitHub files each hold
 one dedicated token: restrict primary to the review repository's necessary PR/issue
 write permissions, and secondary to read access. Omit those fields if not needed.
 Never paste credentials into Sideband chat or browser forms.
 
-Keep the trusted workflow outside the repository being reviewed. Its text is
-snapshotted at first launch, alongside the image's immutable ID, and reused on
-resume. The image must carry `io.sideband.reviewer.protocol=2`; rebuild older image
-tags after updating Sideband. Existing pairs retain their original image, workflow
-and named volumes. Launch a new pair to adopt a different workflow/image.
+Supply your trusted workflow by pasting or uploading it in **New reviewer pair**.
+An optional worker-profile `workflowFile` remains a fallback for older launch clients.
+Workflow documents stay in the host worker database, outside the reviewed checkout,
+with a 60 KiB limit and the latest 20 saved versions retained. Open **Workflow** on
+either reviewer to edit the pair's document. Saving is the operator's authorization;
+concurrent edits are checked before overwrite.
+
+Both reviewers receive the current document when they are idle and room input has
+been quiet for ten seconds. Reminders repeat about every four hours and after
+resume, with delivery timestamps persisted on the worker. They carry the complete
+workflow and verified role/operator IDs, and tell the reviewers to preserve their
+current phase and pending handoffs. They do not restart sessions or replay webhook
+events. A continuously busy pair defers reminders until both reviewers are idle;
+Sideband cannot infer a semantic PR-review boundary from model output.
+
+The image's immutable ID is pinned at first launch. The image must carry
+`io.sideband.reviewer.protocol=2`. Existing pairs retain their original image and
+named volumes. Launch a new pair to adopt a different image.
 Keep the original image available for old pairs. Moving a credential database
 between OMP image versions is unsupported: re-export auth into a fresh pair instead
 of bypassing a schema mismatch.
 
-In **Agents → New agent**, choose **Docker review pair**, then machine, profile,
-pair name, HTTPS repository and room. Optional model fields use each harness's
-native selector; empty means the clean-install harness default. This creates `NAME-primary`
+Choose **New reviewer pair**, then machine, profile, pair name, HTTPS repository,
+room (for example `sogen-review`) and workflow document. Existing webhooks keep
+posting to that room unchanged. This creates `NAME-primary`
 (Claude Code) and `NAME-secondary` (OMP). Both have individual output, prompt,
-interrupt and rename controls. Enter an explicit OMP `provider/model` matching the
-exported account: the fresh home does not inherit your interactive model settings.
+interrupt and rename controls. Claude defaults to the `opus` alias. OMP's available
+catalog is queried in a disposable, offline, resource-limited container. Discovery
+uses only provider names/types from the export and supplies placeholder credentials,
+so real tokens never enter that probe and expiry does not require network refresh.
+No model prompt is sent. Daybreak Blue is selected when
+it is present. If it is absent, enter an available `provider/model` selector; no
+model ID is guessed. The fresh home does not inherit interactive model settings.
 **Stop, Resume and Archive apply to both.** The worker
 and independent pair controller stay on the host; restarting the worker does not
 stop a running pair. Archive stops the container and preserves its data. Resume
 reopens native sessions with the same room identities. Missing storage fails
 without recreating empty volumes or silently replacing the saved conversation.
+For pairs started before 0.34, archive and resume once after updating the worker
+to activate the workflow scheduler in their host controller; saved sessions remain.
 
 Container paths:
 
@@ -255,6 +289,25 @@ them explicitly only when you intend to discard that pair's checkout, history an
 analysis. A lost host controller closes the transport; the container also has a
 heartbeat watchdog. Host agents with broader privileges should not share reviewer
 rooms.
+
+## Managed image builds
+
+The panel builds the installed Sideband package into
+`sideband-reviewer:sideband-VERSION`, using a fixed allowlist of shipped assets.
+Credentials, workspaces, `.git`, browser uploads and arbitrary host paths never
+enter the build context. Stop running reviewer pairs on the selected worker first.
+Launch/resume requests are refused while its build is active.
+
+BuildKit uses a dedicated docker-container builder capped at 4 GiB, two CPUs and
+one build step at a time. Build logs are bounded and cancellation stops that builder.
+BuildKit itself runs privileged, so the trusted-context restriction is essential.
+The builder stops after completion; its cache and all existing images are retained.
+No saved pair is silently switched to the new image or deprived of its pinned ID.
+Manual cache cleanup is an explicit Docker administration task.
+
+Base images are digest-pinned and downloaded harness/analysis archives are hash
+checked. Builds use `--pull=false`; Debian package updates still float with the
+signed repositories, so rebuilding is not claimed to be bit-for-bit reproducible.
 
 Claude's subprocess scrub and inner shell sandbox are **not enabled by default**.
 On the tested Docker Desktop configuration, namespace creation is denied and
