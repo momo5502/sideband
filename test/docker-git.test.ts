@@ -21,7 +21,8 @@ test("persisted submodule config is reset and gitfiles cannot redirect to unsani
   for(const directory of [git,module]){const common=join(directory,"commondir");await writeFile(common,"../evil");await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/Linked\/common/);await rm(common);}
   const linked=join(git,"worktrees");await mkdir(linked);await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/Linked\/common/);await rm(linked,{recursive:true});
   const outside=join(root,"evil");await mkdir(outside);const escape=join(repo,"escape");await symlink(outside,escape,linkType);await put(escape);
-  await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/subdirectory/);await put();
+  await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/subdirectory/);
+  await put(join(escape,"missing"));await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/existing subdirectory/);await put();
   await writeFile(join(outside,"config"),'[diff]\n external = malicious\n');await writeFile(gitfile,`gitdir: ${outside}\n`);
   await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/sanitized metadata/);
   await rm(gitfile);await mkdir(gitfile);await assert.rejects(resetReviewGit(repo,"https://github.com/example/repo.git",env),/Nested Git/);await rm(gitfile,{recursive:true});

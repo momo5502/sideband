@@ -191,6 +191,8 @@ are reset at startup, including submodules; primary may need
 supported, not linked worktrees, custom object formats, nested independent repositories or
 administrator-supplied partial-clone config. Submodule gitfiles must point to
 their sanitized metadata under the shared `.git/modules` directory.
+Saved submodule worktrees must exist; missing or broken targets fail closed until
+the checkout is repaired.
 Git hooks and fsmonitor are disabled through environment overrides as well, and
 implicit bare-repository discovery is disabled with `safe.bareRepository=explicit`.
 OMP's credential database survives token refresh, but its settings, cache and
