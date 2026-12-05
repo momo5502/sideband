@@ -24,3 +24,38 @@ test("offline discovery forwards only provider/type metadata and refresh-indepen
  const original={version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"must-not-forward-access",refresh:"must-not-forward-refresh",expires:0,accountId:"must-not-forward-account"}},{provider:"anthropic",credential:{type:"api_key",key:"must-not-forward-key"}}]};
  const projected=discoveryAuth(original);assert.ok(!projected.includes("must-not-forward"));const parsed=JSON.parse(projected);assert.equal(parsed.credentials.length,2);assert.ok(parsed.credentials[0].credential.expires>Date.now());assert.throws(()=>discoveryAuth({version:1,credentials:[]}),/no supported/);
 });
+
+test("Windows engine fails before build preparation or BuildKit and leaves a useful error",async()=>{
+ const parent=await mkdtemp(join(tmpdir(),"sideband-build-test-")),calls:string[][]=[];let settled=0;
+ class Fixture extends ReviewerBuild{
+  protected override async command(args:string[]){calls.push(args);return "windows\n";}
+  protected override async run(){assert.fail("Windows engine must not invoke buildx");return "";}
+ }
+ try{
+  const build=new Fixture(resolve("dist/src/cli.js"),"fixture",parent,async()=>{},async()=>assert.fail("must not publish"),async()=>{settled++;});
+  build.start("fixture");await build.idle();assert.equal(build.state.phase,"failed");assert.match(build.state.error!,/Switch to Linux containers/);assert.match(build.state.log,/Linux container engine/);
+  assert.deepEqual(calls,[["info","--format","{{.OSType}}"]]);assert.deepEqual(await readdir(parent),[]);assert.equal(settled,1);
+ }finally{assert.ok(parent.startsWith(join(tmpdir(),"sideband-build-test-")));await rm(parent,{recursive:true,force:true});}
+});
+
+for(const initiallyExists of [false,true])test(`failed ${initiallyExists?"existing":"new"} builder bootstrap preserves cache, removes its registration and allows retry`,async()=>{
+ const parent=await mkdtemp(join(tmpdir(),"sideband-build-test-")),calls:string[][]=[];let exists=initiallyExists,fail=true,published=0;
+ class Fixture extends ReviewerBuild{
+  protected override async command(args:string[]){
+   calls.push(args);
+   if(args[0]==="info")return "linux\n";
+   if(args[0]==="buildx"&&args[1]==="inspect"){if(!exists)throw new Error("absent");return "Driver: docker-container\n";}
+   if(args[0]==="buildx"&&args[1]==="rm"){exists=false;return "";}
+   if(args[0]==="container")return JSON.stringify([{HostConfig:{Memory:4*1024**3,CpuQuota:200000}}]);
+   if(args[0]==="image")return JSON.stringify([{Os:"linux",Id:`sha256:${"a".repeat(64)}`,Config:{Labels:{"io.sideband.reviewer.protocol":"2"}}}]);
+   return "";
+  }
+  protected override async run(args:string[]){calls.push(args);if(args[1]==="create")exists=true;if(args.includes("--bootstrap")&&fail)throw new Error("synthetic bootstrap failure");return "";}
+ }
+ try{
+  const build=new Fixture(resolve("dist/src/cli.js"),"fixture",parent,async()=>{},async()=>{published++;});build.start("fixture");await build.idle();
+  assert.equal(build.state.phase,"failed");assert.equal(published,0);assert.ok(calls.some(args=>JSON.stringify(args)===JSON.stringify(["buildx","rm","--keep-state","--force",build.name])));assert.equal(exists,false);assert.ok(!(await readdir(parent)).some(file=>file.startsWith("context-")));
+  fail=false;build.start("fixture");await build.idle();assert.equal(build.state.phase,"done");assert.equal(published,1);assert.equal(exists,true);assert.ok(calls.some(args=>args[1]==="build"));
+  assert.ok(calls.every(args=>args[1]!=="prune"&&!(args[0]==="image"&&args[1]==="rm")&&!(args[0]==="volume"&&args[1]==="rm")));
+ }finally{assert.ok(parent.startsWith(join(tmpdir(),"sideband-build-test-")));await rm(parent,{recursive:true,force:true});}
+});

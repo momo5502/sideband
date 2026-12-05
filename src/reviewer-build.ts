@@ -31,11 +31,12 @@ export class ReviewerBuild{
  private append(text:string){this.state.log=(this.state.log+text).slice(-32768);}
  start(profile:string):ReviewBuild{
   if(this.task)throw new Error("A reviewer image build is already running on this worker.");
-  this.state={phase:"building",profile,log:"Builder limit: 4 GiB, 2 CPUs. Building the installed Sideband package.\n"};this.abort=new AbortController();
+  this.state={phase:"building",profile,log:"Builder limit: 4 GiB, 2 CPUs. Building the installed Sideband package.\n"};this.abort=new AbortController();this.builderKnown=false;
   let phase:ReviewBuild["phase"]="done";
-  this.task=this.build(profile).catch(error=>{phase=this.abort?.signal.aborted?"cancelled":"failed";this.state.error=phase==="cancelled"?"Build cancelled; cache and existing images were preserved.":error instanceof Error?error.message:"Reviewer image build failed.";}).finally(async()=>{if(this.builderKnown)await dockerCommand(["buildx","stop",this.name]).catch(()=>{});await this.settled().catch(()=>this.append("Could not clear the build marker; restart the worker before resuming reviews.\n"));this.state.phase=phase;this.task=undefined;});return this.state;
+  this.task=this.build(profile).catch(error=>{phase=this.abort?.signal.aborted?"cancelled":"failed";this.state.error=phase==="cancelled"?"Build cancelled; cache and existing images were preserved.":error instanceof Error?error.message:"Reviewer image build failed.";this.append(`${this.state.error}\n`);}).finally(async()=>{if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.settled().catch(()=>this.append("Could not clear the build marker; restart the worker before resuming reviews.\n"));this.state.phase=phase;this.task=undefined;});return this.state;
  }
- private async run(args:string[]):Promise<string>{
+ protected command(args:string[],signal?:AbortSignal):Promise<string>{return dockerCommand(args,signal);}
+ protected async run(args:string[]):Promise<string>{
   const signal=this.abort!.signal;signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
    let output="";const child=spawn("docker",args,{windowsHide:true,stdio:["ignore","pipe","pipe"],detached:process.platform!=="win32"});
@@ -47,20 +48,31 @@ export class ReviewerBuild{
   });
  }
  private async build(profile:string){
-  await this.safe();this.abort!.signal.throwIfAborted();const {root,version}=await reviewerPackage(this.entry),image=`sideband-reviewer:sideband-${version}`;this.state.image=image;
+  await this.safe();this.abort!.signal.throwIfAborted();
+  const engine=(await this.command(["info","--format","{{.OSType}}"],this.abort!.signal)).trim();
+  if(engine!=="linux")throw new Error('Reviewer images require the Docker Linux container engine. In Docker Desktop choose "Switch to Linux containers", then retry. Verify docker info --format "{{.OSType}}" prints linux.');
+  let contextName="unknown";try{const name=(await this.command(["context","show"],this.abort!.signal)).trim();if(/^[a-zA-Z0-9._-]{1,128}$/.test(name))contextName=name;}catch{}
+  this.abort!.signal.throwIfAborted();this.append(`Worker Docker engine: linux; context: ${contextName}.\n`);
+  const {root,version}=await reviewerPackage(this.entry),image=`sideband-reviewer:sideband-${version}`;this.state.image=image;
   const context=await reviewerContext(root,this.cache);
   try{
-   let existing="";try{existing=await dockerCommand(["buildx","inspect",this.name]);}catch{}
+   let existing="";try{existing=await this.command(["buildx","inspect",this.name]);}catch{}
    const exists=!!existing;if(exists){if(!/^Driver:\s+docker-container\s*$/m.test(existing))throw new Error("Unexpected reviewer builder driver.");this.builderKnown=true;}
    // BuildKit is privileged: only the fixed, trusted package context may reach it.
    if(!exists){const config=join(this.cache,"buildkitd.toml");await writeFile(config,"[worker.oci]\nmax-parallelism = 1\n",{mode:0o600});await this.run(["buildx","create","--name",this.name,"--driver","docker-container","--driver-opt","memory=4g,cpu-quota=200000","--buildkitd-config",config]);this.builderKnown=true;}
-   await this.run(["buildx","inspect","--bootstrap",this.name]);
-   const [builder]=JSON.parse(await dockerCommand(["container","inspect",`buildx_buildkit_${this.name}0`]));
+   try{await this.run(["buildx","inspect","--bootstrap",this.name]);}
+   catch(error){
+    // Remove only our validated docker-container builder; retain its cache volume.
+    try{await this.command(["buildx","rm","--keep-state","--force",this.name]);this.builderKnown=false;this.append("Removed the failed reviewer builder registration; cache and images were preserved. Retry the build after checking the Docker Linux engine.\n");}
+    catch{this.append("Could not remove the failed reviewer builder registration; its cache and images were kept.\n");}
+    throw error;
+   }
+   const [builder]=JSON.parse(await this.command(["container","inspect",`buildx_buildkit_${this.name}0`]));
    if(builder?.HostConfig?.Memory!==4*1024**3||builder.HostConfig.CpuQuota!==200000)throw new Error("The reviewer builder does not match its saved resource limits.");this.builderKnown=true;
    await this.run(["buildx","build","--builder",this.name,"--load","--pull=false","--progress","plain",...['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].flatMap(name=>['--build-arg',`${name}=`]),"-f",join(context,"containers/reviewer/Dockerfile"),"-t",image,context]);
-   this.abort!.signal.throwIfAborted();await inspectReviewImage(image);await this.done(profile,image);
+   this.abort!.signal.throwIfAborted();await inspectReviewImage(image,undefined,(args,signal)=>this.command(args,signal));await this.done(profile,image);
   }finally{if(!relative(this.cache,context).startsWith("context-"))throw new Error("Unsafe build context cleanup.");await rm(context,{recursive:true,force:true});}
  }
- async cancel(){if(this.task){this.abort!.abort();if(this.builderKnown)await dockerCommand(["buildx","stop",this.name]).catch(()=>{});await this.task;}return this.state;}
+ async cancel(){if(this.task){this.abort!.abort();if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.task;}return this.state;}
  idle(){return this.task??Promise.resolve();}
 }

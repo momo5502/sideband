@@ -304,6 +304,12 @@ rooms.
 
 ## Managed image builds
 
+Use Docker's **Linux container engine**. On Windows, choose **Switch to Linux
+containers** from Docker Desktop's menu. `docker info --format "{{.OSType}}"`
+must print `linux`; Sideband checks before creating or starting BuildKit.
+A failed BuildKit bootstrap removes only its dedicated builder registration,
+keeping its cache volume and existing images for retry.
+
 The panel builds the installed Sideband package into
 `sideband-reviewer:sideband-VERSION`, using a fixed allowlist of shipped assets.
 Credentials, workspaces, `.git`, browser uploads and arbitrary host paths never
