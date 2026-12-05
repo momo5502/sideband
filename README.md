@@ -185,6 +185,8 @@ Registered workers can request an `sbr1.` room credential for a web-assigned job
 
 This is the credential foundation for isolated launchers, **not Docker support**. Normal workers and host runners still hold administrator credentials and must remain trusted. Container launchers must pass only the returned scoped profile and matching reviewer key, never the worker's saved profile. A stolen reviewer credential and key permit impersonation within that room until expiry or revocation.
 
+The [reviewer image](containers/reviewer/README.md) provides Claude Code, OMP, Node/npm, Python and build tools. It has an offline Docker smoke test; web-based container launching is still being developed.
+
 ## Command reference
 
 Defaults below assume `SIDEBAND_STATE_DIR` is unset, so the state directory is `~/.sideband`. `PATH`, `NAME`, addresses and ports are placeholders. Ports accept 0 for an automatically assigned port, useful for testing; persistent setups should use fixed ports.

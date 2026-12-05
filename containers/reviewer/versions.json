@@ -1,0 +1,17 @@
+{
+  "claude": {
+    "version": "2.1.337",
+    "sha256": {
+      "x64": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+      "arm64": "1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca"
+    }
+  },
+  "omp": {
+    "version": "18.18.8",
+    "build": "20261111-033204-679691a",
+    "sha256": {
+      "x64": "bfb7a85cceade6e5580fad59ff87570b4de50039b0428ed30339cf4286bd052f",
+      "arm64": "5e4de8d03d543414115480e03d6d232a43cacf25dcb9df8d8f93a44a8a0e7667"
+    }
+  }
+}

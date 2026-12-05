@@ -1,0 +1,18 @@
+# Only these tracked build inputs enter the Docker context. In particular, never
+# send .git, developer homes, workspaces, credentials, .env or node_modules.
+**
+!package.json
+!containers/
+!containers/reviewer/
+!containers/reviewer/Dockerfile
+!containers/reviewer/install-harnesses.mjs
+!containers/reviewer/versions.json
+!containers/reviewer/sideband
+!containers/reviewer/entrypoint
+!containers/reviewer/smoke.mjs
+!containers/reviewer/claude-shell-smoke.mjs
+!dist/
+!dist/sideband.cjs
+!dist/sideband-omp.cjs
+!dist/sideband-pi.cjs
+!dist/THIRD_PARTY_NOTICES.txt

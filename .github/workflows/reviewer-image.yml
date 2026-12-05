@@ -1,0 +1,31 @@
+name: Reviewer image
+on:
+  push:
+    paths:
+      - 'containers/reviewer/**'
+      - 'dist/sideband*.cjs'
+      - 'dist/THIRD_PARTY_NOTICES.txt'
+      - 'package.json'
+      - 'scripts/test-reviewer-image.mjs'
+      - '.github/workflows/reviewer-image.yml'
+  pull_request:
+    paths:
+      - 'containers/reviewer/**'
+      - 'dist/sideband*.cjs'
+      - 'dist/THIRD_PARTY_NOTICES.txt'
+      - 'package.json'
+      - 'scripts/test-reviewer-image.mjs'
+      - '.github/workflows/reviewer-image.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node scripts/test-reviewer-image.mjs

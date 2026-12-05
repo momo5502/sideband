@@ -32,7 +32,8 @@
     "skills/",
     ".claude-plugin/",
     ".codex-plugin/",
-    "README.md"
+    "README.md",
+    "containers/reviewer/"
   ],
   "engines": {
     "node": ">=22.13"
@@ -46,6 +47,7 @@
     "test:pi": "node scripts/test-pi.mjs",
     "test:managed": "node scripts/test-managed-clis.mjs",
     "test:console-input": "node scripts/test-console-input.mjs",
+    "test:reviewer-image": "node scripts/test-reviewer-image.mjs",
     "test:orchestration:omp": "node scripts/test-orchestration-omp.mjs",
     "probe:codex": "npm run compile && node scripts/probe-codex.mjs",
     "demo": "npm run compile && node scripts/demo.mjs",
