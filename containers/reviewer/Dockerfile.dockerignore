@@ -6,6 +6,10 @@
 !containers/reviewer/
 !containers/reviewer/Dockerfile
 !containers/reviewer/install-harnesses.mjs
+!containers/reviewer/install-analysis.mjs
+!containers/reviewer/analysis-fixture.c
+!containers/reviewer/analysis-smoke.mjs
+!containers/reviewer/ghidrasql
 !containers/reviewer/versions.json
 !containers/reviewer/sideband
 !containers/reviewer/entrypoint

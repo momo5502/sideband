@@ -6,6 +6,31 @@
       "arm64": "1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca"
     }
   },
+  "ghidrasql": {
+    "version": "0.0.8",
+    "seedUrl": "https://github.com/0xeb/ghidrasql/releases/download/v0.0.8/ghidrasql-seed-linux-x86_64.zip",
+    "seedSha256": "3b5e2814caee9fcbd12c4f12942e232b4dcf26188113b1fc969acb55ca9055a1",
+    "arm64Url": "https://github.com/0xeb/ghidrasql/releases/download/v0.0.8/ghidrasql-cli-linux-arm64-v0.0.8.zip",
+    "arm64Sha256": "be6b1993654619d17245d88c0903e14e02abace8584e822a5854f790b5e7f00b"
+  },
+  "ghidra": {
+    "version": "12.1.2",
+    "directory": "ghidra_12.1.2_PUBLIC",
+    "url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.1.2_build/ghidra_12.1.2_PUBLIC_20260605.zip",
+    "sha256": "b62e81a0390618466c019c60d8c2f796ced2509c4c1aea4a37644a77272cf99d"
+  },
+  "jdk": {
+    "version": "21.0.12+8",
+    "directory": "jdk-21.0.12+8",
+    "x64": {
+      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk_x64_linux_hotspot_21.0.12_8.tar.gz",
+      "sha256": "e4446ff06a276155697597cc0f1b15da004ff083f4964a35271ecee567177370"
+    },
+    "arm64": {
+      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12%2B8/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.12_8.tar.gz",
+      "sha256": "eba38e871b02d407897bfe017ea35352dfc1420ef6d2112425b0c67325ca509d"
+    }
+  },
   "omp": {
     "version": "18.18.8",
     "build": "20261111-033204-679691a",
