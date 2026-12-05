@@ -21,8 +21,9 @@ SHA-256, verified before unpacking or execution. Debian packages receive current
 at build time, so entire-image rebuilds are not byte-for-byte reproducible.
 Change the version/checksum lock and rebuild to upgrade harnesses. Linux amd64
 is tested; arm64 checksums are provided but that image has not yet been smoke-tested.
-The tested image occupies about 4 GiB uncompressed; allow additional disk space for
-downloads, build cache and analysis projects.
+The tested filesystem occupies about 2.84 GB. Docker Desktop reports about 4.29 GB
+of local disk usage (1.44 GB content size); allow additional space for downloads,
+build cache and analysis projects.
 
 The image includes Sideband's committed standalone bundles, so building needs no
 local `node_modules` or compilation. The Docker context allows only the required
