@@ -3,7 +3,6 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { access, readFile, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { claudeShellSmoke } from "./claude-shell-smoke.mjs";
-import { analysisSmoke } from "./analysis-smoke.mjs";
 
 assert.notEqual(process.getuid(), 0, "reviewers must not run as root");
 const versions = JSON.parse(await readFile(new URL("versions.json", import.meta.url), "utf8"));
@@ -77,5 +76,4 @@ execFileSync("g++", ["/workspace/hello.cpp", "-o", "/workspace/hello-cpp"]);
 assert.equal(execFileSync("/workspace/hello-cpp", { encoding: "utf8" }), "C++ works");
 assert.equal(execFileSync("python", ["-c", "print('Python works')"], { encoding: "utf8" }).trim(), "Python works");
 execFileSync("python", ["-m", "venv", "/workspace/venv"]);
-await analysisSmoke();
 console.log("Reviewer smoke configuration: non-root, read-only system, both harnesses, Sideband and build tools passed without external network or real credentials.");

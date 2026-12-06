@@ -1,11 +1,16 @@
+import {createHash} from "node:crypto";
+import {createReadStream} from "node:fs";
 import {spawn} from "node:child_process";
-import {mkdir,mkdtemp,readFile,writeFile,copyFile,realpath,rm,stat} from "node:fs/promises";
+import {mkdir,mkdtemp,readFile,writeFile,copyFile,realpath,rm,stat,lstat,link} from "node:fs/promises";
+import {COPYFILE_FICLONE} from "node:constants";
 import {dirname,join,relative,isAbsolute} from "node:path";
 import {dockerCommand,inspectReviewImage} from "./docker-session.js";
+import {dockerMemory} from "./docker-memory.js";
 import {terminateTree} from "./process-tree.js";
+import type {LocalDockerProfile} from "./docker-profiles.js";
 
 export type ReviewBuild={phase:"idle"|"building"|"done"|"failed"|"cancelled";log:string;profile?:string;image?:string;error?:string};
-const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-analysis.mjs","analysis-fixture.c","analysis-smoke.mjs","ghidrasql","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
+const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-ida.mjs","ida-smoke.mjs","analysis-fixture.c","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
 export async function reviewerPackage(entry:string):Promise<{root:string;version:string}>{
  let root=dirname(await realpath(entry));
  for(let i=0;i<6;i++){
@@ -24,14 +29,27 @@ export async function reviewerContext(root:string,parent:string):Promise<string>
   }return context;
  }catch(error){await rm(context,{recursive:true,force:true});throw error;}
 }
+async function verifiedIdaInstaller(path:string):Promise<string>{
+ if(!isAbsolute(path)||/[\x00-\x1f]/.test(path))throw new Error("Configure an absolute worker-local IDA installer path.");
+ const info=await lstat(path).catch(()=>undefined);
+ if(!info?.isFile()||info.isSymbolicLink()||info.size<100*1024**2||info.size>2*1024**3)throw new Error("The IDA installer must be a regular 100 MiB–2 GiB file, not a link.");
+ const hash=createHash("sha256");for await(const chunk of createReadStream(path))hash.update(chunk);
+ if(hash.digest("hex")!=="f8bbc7904ab7ab1b864bbaa698374396d52afacd3c39403db6dff2d0cf355075")throw new Error("The configured installer is not the pinned IDA Pro 9.5 Linux x64 installer.");
+ return path;
+}
+async function idaInstallerContext(path:string,parent:string):Promise<string>{
+ const directory=await mkdtemp(join(parent,"ida-installer-"));
+ try{const target=join(directory,"ida-pro_95_x64linux.run");try{await link(path,target);}catch{await copyFile(path,target,COPYFILE_FICLONE);}return directory;}
+ catch(error){await rm(directory,{recursive:true,force:true});throw error;}
+}
 export class ReviewerBuild{
  state:ReviewBuild={phase:"idle",log:""};private task?:Promise<void>;private abort?:AbortController;private builderKnown=false;
  readonly name:string;
- constructor(private readonly entry:string,machine:string,private readonly cache:string,private readonly safe:()=>Promise<void>,private readonly done:(profile:string,image:string)=>Promise<void>,private readonly settled:()=>Promise<void>=async()=>{}){this.name=`sideband-review-build-${machine}`;}
+ constructor(private readonly entry:string,machine:string,private readonly cache:string,private readonly safe:()=>Promise<void>,private readonly done:(profile:string,image:string)=>Promise<void>,private readonly settled:()=>Promise<void>=async()=>{},private readonly installer:(path:string)=>Promise<string>=verifiedIdaInstaller,private readonly stageInstaller:(path:string,parent:string)=>Promise<string>=idaInstallerContext){this.name=`sideband-review-build-${machine}`;}
  private append(text:string){this.state.log=(this.state.log+text).slice(-32768);}
- start(profile:string):ReviewBuild{
+ start(profile:LocalDockerProfile):ReviewBuild{
   if(this.task)throw new Error("A reviewer image build is already running on this worker.");
-  this.state={phase:"building",profile,log:"Builder limit: 4 GiB, 2 CPUs. Building the installed Sideband package.\n"};this.abort=new AbortController();this.builderKnown=false;
+  this.state={phase:"building",profile:profile.id,log:"Sizing the isolated builder from the Docker engine memory ceiling. Building the installed Sideband package with IDA supplied as a secret.\n"};this.abort=new AbortController();this.builderKnown=false;
   let phase:ReviewBuild["phase"]="done";
   this.task=this.build(profile).catch(error=>{phase=this.abort?.signal.aborted?"cancelled":"failed";this.state.error=phase==="cancelled"?"Build cancelled; cache and existing images were preserved.":error instanceof Error?error.message:"Reviewer image build failed.";this.append(`${this.state.error}\n`);}).finally(async()=>{if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.settled().catch(()=>this.append("Could not clear the build marker; restart the worker before resuming reviews.\n"));this.state.phase=phase;this.task=undefined;});return this.state;
  }
@@ -47,19 +65,23 @@ export class ReviewerBuild{
    child.once("close",code=>{cleanup();code===0&&!signal.aborted?resolve(output):reject(new Error("Reviewer image build failed. See the build log."));});
   });
  }
- private async build(profile:string){
+ private async build(profile:LocalDockerProfile){
   await this.safe();this.abort!.signal.throwIfAborted();
   const engine=(await this.command(["info","--format","{{.OSType}}"],this.abort!.signal)).trim();
   if(engine!=="linux")throw new Error('Reviewer images require the Docker Linux container engine. In Docker Desktop choose "Switch to Linux containers", then retry. Verify docker info --format "{{.OSType}}" prints linux.');
+  const memory=await dockerMemory((args,signal)=>this.command(args,signal),this.abort!.signal),builderMiB=Math.min(4096,memory.limitMiB);
+  const installer=await this.installer(profile.idaInstallerFile??"");
   let contextName="unknown";try{const name=(await this.command(["context","show"],this.abort!.signal)).trim();if(/^[a-zA-Z0-9._-]{1,128}$/.test(name))contextName=name;}catch{}
-  this.abort!.signal.throwIfAborted();this.append(`Worker Docker engine: linux; context: ${contextName}.\n`);
+  this.abort!.signal.throwIfAborted();this.append(`Worker Docker engine: linux; context: ${contextName}; ${memory.totalMiB} MiB total, ${memory.limitMiB} MiB safe workload ceiling, ${builderMiB} MiB builder.\n`);
   const {root,version}=await reviewerPackage(this.entry),image=`sideband-reviewer:sideband-${version}`;this.state.image=image;
-  const context=await reviewerContext(root,this.cache);
+  const context=await reviewerContext(root,this.cache);let installerContext:string;
+  try{installerContext=await this.stageInstaller(installer,this.cache);}catch(error){await rm(context,{recursive:true,force:true});throw error;}
   try{
    let existing="";try{existing=await this.command(["buildx","inspect",this.name]);}catch{}
-   const exists=!!existing;if(exists){if(!/^Driver:\s+docker-container\s*$/m.test(existing))throw new Error("Unexpected reviewer builder driver.");this.builderKnown=true;}
-   // BuildKit is privileged: only the fixed, trusted package context may reach it.
-   if(!exists){const config=join(this.cache,"buildkitd.toml");await writeFile(config,"[worker.oci]\nmax-parallelism = 1\n",{mode:0o600});await this.run(["buildx","create","--name",this.name,"--driver","docker-container","--driver-opt","memory=4g,cpu-quota=200000","--buildkitd-config",config]);this.builderKnown=true;}
+   let exists=!!existing;if(exists){if(!/^Driver:\s+docker-container\s*$/m.test(existing))throw new Error("Unexpected reviewer builder driver.");this.builderKnown=true;}
+   if(exists){let saved;try{[saved]=JSON.parse(await this.command(["container","inspect",`buildx_buildkit_${this.name}0`]));}catch{await this.command(["buildx","rm","--keep-state","--force",this.name]);this.builderKnown=false;exists=false;this.append("Recreated the missing reviewer builder container; cache was preserved.\n");}if(exists&&(saved?.HostConfig?.Memory!==builderMiB*1024**2||saved.HostConfig.CpuQuota!==200000)){await this.command(["buildx","rm","--keep-state","--force",this.name]);this.builderKnown=false;exists=false;this.append("Recreated the reviewer builder for the current Docker memory ceiling; cache was preserved.\n");}}
+   // BuildKit is privileged: only the fixed package context and verified one-file installer context may reach it.
+   if(!exists){const config=join(this.cache,"buildkitd.toml");await writeFile(config,"[worker.oci]\nmax-parallelism = 1\n",{mode:0o600});await this.run(["buildx","create","--name",this.name,"--driver","docker-container","--driver-opt",`memory=${builderMiB}m,cpu-quota=200000`,"--buildkitd-config",config]);this.builderKnown=true;}
    try{await this.run(["buildx","inspect","--bootstrap",this.name]);}
    catch(error){
     // Remove only our validated docker-container builder; retain its cache volume.
@@ -68,10 +90,10 @@ export class ReviewerBuild{
     throw error;
    }
    const [builder]=JSON.parse(await this.command(["container","inspect",`buildx_buildkit_${this.name}0`]));
-   if(builder?.HostConfig?.Memory!==4*1024**3||builder.HostConfig.CpuQuota!==200000)throw new Error("The reviewer builder does not match its saved resource limits.");this.builderKnown=true;
-   await this.run(["buildx","build","--builder",this.name,"--load","--pull=false","--progress","plain",...['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].flatMap(name=>['--build-arg',`${name}=`]),"-f",join(context,"containers/reviewer/Dockerfile"),"-t",image,context]);
-   this.abort!.signal.throwIfAborted();await inspectReviewImage(image,undefined,(args,signal)=>this.command(args,signal));await this.done(profile,image);
-  }finally{if(!relative(this.cache,context).startsWith("context-"))throw new Error("Unsafe build context cleanup.");await rm(context,{recursive:true,force:true});}
+   if(builder?.HostConfig?.Memory!==builderMiB*1024**2||builder.HostConfig.CpuQuota!==200000)throw new Error("The reviewer builder does not match the Docker memory safety limit.");this.builderKnown=true;
+   await this.run(["buildx","build","--builder",this.name,"--load","--pull=false","--progress","plain","--target","ida-reviewer","--build-context",`ida-installer=${installerContext}`,...['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].flatMap(name=>['--build-arg',`${name}=`]),"-f",join(context,"containers/reviewer/Dockerfile"),"-t",image,context]);
+   this.abort!.signal.throwIfAborted();await inspectReviewImage(image,undefined,(args,signal)=>this.command(args,signal),"ida-9.5");await this.done(profile.id,image);
+  }finally{if(!relative(this.cache,context).startsWith("context-")||!relative(this.cache,installerContext).startsWith("ida-installer-"))throw new Error("Unsafe build context cleanup.");await Promise.all([rm(context,{recursive:true,force:true}),rm(installerContext,{recursive:true,force:true})]);}
  }
  async cancel(){if(this.task){this.abort!.abort();if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.task;}return this.state;}
  idle(){return this.task??Promise.resolve();}

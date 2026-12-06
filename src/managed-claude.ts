@@ -24,7 +24,7 @@ export class ManagedClaude implements ManagedHarness {
     this.sessionFile = options.resume ?? randomUUID(); if (!/^[a-f0-9-]{36}$/.test(this.sessionFile)) throw new Error("Invalid Claude session ID.");
     const resume = !!options.resume && await hasClaudeSession(this.sessionFile, this.cwd, this.configuration);
     if(options.resume&&this.runtime.isolated&&!resume)throw new Error("The saved Claude transcript is missing from this review's state volume.");
-    const mcp = { mcpServers: { sideband_managed: { command: process.execPath, args: [this.entry, "managed-mcp", this.tools.path] } } };
+    const mcp = { mcpServers: { sideband_managed: { command: process.execPath, args: [this.entry, "managed-mcp", this.tools.path] },...(this.runtime.mcpServers??{}) } };
     this.process.start(this.executable, ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages",
       "--dangerously-skip-permissions", "--append-system-prompt", [managedInstructions, this.runtime.instructions].filter(Boolean).join("\n\n"), "--mcp-config", JSON.stringify(mcp),
       ...(this.runtime.isolated ? ["--setting-sources", "user", "--strict-mcp-config"] : []),

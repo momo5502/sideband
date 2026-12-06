@@ -1,7 +1,0 @@
-#!/bin/sh
-# Use the immutable installed runtime; projects, logs and Java caches belong in
-# the caller's writable home/scratch, not in /opt/analysis.
-export JAVA_HOME=/opt/analysis/jdk
-export GHIDRA_INSTALL_DIR=/opt/analysis/ghidra
-export PATH="$JAVA_HOME/bin:$PATH"
-exec /opt/analysis/bin/ghidrasql "$@"

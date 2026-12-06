@@ -18,6 +18,7 @@ import { presenceKey, readPluginPresence } from "./plugin-presence.js";
 import { requestPlugin } from "./plugin-control.js";
 import { loadDockerProfiles, reviewRepository } from "./docker-profiles.js";
 import { dockerCommand, inspectReviewImage } from "./docker-session.js";
+import { dockerMemory } from "./docker-memory.js";
 import { ReviewWorkflows, workflowText } from "./review-workflow.js";
 import { ReviewerBuild, reviewerPackage } from "./reviewer-build.js";
 import { reviewerModels } from "./reviewer-models.js";
@@ -36,6 +37,8 @@ export class Worker {
     reviewProfileSupport = false;
     reviewProfileEdit = false;
     reviewWildcards = false;
+    reviewMemorySupport = false;
+    reviewMemoryMiB;
     profileEdits = Promise.resolve();
     reviewerBuild;
     reviewQuery;
@@ -88,6 +91,7 @@ export class Worker {
             this.reviewProfileSupport = false;
             this.reviewProfileEdit = false;
             this.reviewWildcards = false;
+            this.reviewMemorySupport = false;
             const { dockerReviews: _reviews, ...baseMachine } = this.machine;
             let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
@@ -104,6 +108,7 @@ export class Worker {
                 this.reviewProfileSupport = response.capabilities?.reviewProfiles === true;
                 this.reviewProfileEdit = response.capabilities?.reviewProfileEdit === true;
                 this.reviewWildcards = response.capabilities?.reviewWildcards === true;
+                this.reviewMemorySupport = response.capabilities?.reviewMemory === true;
             }
             catch (original) {
                 let error = original;
@@ -142,7 +147,7 @@ export class Worker {
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
             if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.reviewMemorySupport && this.reviewMemoryMiB ? { reviewMemoryMiB: this.reviewMemoryMiB } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -260,11 +265,17 @@ export class Worker {
             if (!this.closing)
                 this.options.onError?.(error);
         }
+        try {
+            this.reviewMemoryMiB = (await dockerMemory(dockerCommand, this.probes.signal)).limitMiB;
+        }
+        catch {
+            this.reviewMemoryMiB = undefined;
+        }
         this.machine.dockerReviews = [];
         for (const { id, label, image } of this.dockerProfiles.values()) {
             let ready = false;
             try {
-                await inspectReviewImage(image, this.probes.signal);
+                await inspectReviewImage(image, this.probes.signal, dockerCommand, "ida-9.5");
                 ready = true;
             }
             catch { }
@@ -453,7 +464,7 @@ export class Worker {
                 this.dockerProfiles.set(profile.id, profile);
                 let ready = false;
                 try {
-                    await inspectReviewImage(profile.image, this.probes.signal);
+                    await inspectReviewImage(profile.image, this.probes.signal, dockerCommand, "ida-9.5");
                     ready = true;
                 }
                 catch { }
@@ -493,7 +504,7 @@ export class Worker {
                 else if (action === "cancel")
                     result = await this.reviewerBuild.cancel();
                 else if (action === "start" && profile)
-                    result = this.reviewerBuild.start(profile.id);
+                    result = this.reviewerBuild.start(profile);
                 else
                     throw new Error("Invalid reviewer image action.");
                 await this.client.request("control.reply", { id: command.id, result });

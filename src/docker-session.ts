@@ -4,15 +4,16 @@ import { DockerWire } from "./docker-wire.js";
 import { DockerEgress } from "./docker-egress.js";
 import { managedTools, type OmpHost } from "./managed-omp.js";
 import type { ManagedHarness } from "./managed-terminal.js";
-import { reviewRepository, reviewSecrets, type LocalDockerProfile } from "./docker-profiles.js";
+import { reviewLicense,reviewRepository, reviewSecrets, type LocalDockerProfile } from "./docker-profiles.js";
+import {dockerMemory} from "./docker-memory.js";
 import { REQUEST_TIMEOUT_MS, STARTUP_TIMEOUT_MS } from "./timeouts.js";
 
 export const reviewContainer = (pairId:string) => `sideband-review-${pairId}`;
 export const reviewVolumes = (pairId:string) => ["work","state","analysis"].map(kind=>`${reviewContainer(pairId)}-${kind}`);
 export function dockerCommand(args:string[],signal?:AbortSignal):Promise<string>{return new Promise((resolve,reject)=>execFile("docker",args,{windowsHide:true,timeout:REQUEST_TIMEOUT_MS,maxBuffer:1024*1024,signal},(error,stdout,stderr)=>error?reject(new Error(`Docker ${args[0]} failed: ${String(stderr).slice(0,512)||"check that the Linux engine is running."}`)):resolve(stdout)));}
-export async function inspectReviewImage(image:string,signal?:AbortSignal,command=dockerCommand):Promise<string>{
+export async function inspectReviewImage(image:string,signal?:AbortSignal,command=dockerCommand,expectedAnalysis?:string):Promise<string>{
   const [info]=JSON.parse(await command(["image","inspect",image],signal));
-  if(info?.Os!=="linux"||info?.Config?.Labels?.["io.sideband.reviewer.protocol"]!=="2"||!/^sha256:[a-f0-9]{64}$/.test(info?.Id))throw new Error("Build the current Sideband reviewer image before launching Docker reviews.");
+  if(info?.Os!=="linux"||info?.Config?.Labels?.["io.sideband.reviewer.protocol"]!=="2"||expectedAnalysis&&info?.Config?.Labels?.["io.sideband.reviewer.analysis"]!==expectedAnalysis||!/^sha256:[a-f0-9]{64}$/.test(info?.Id))throw new Error("Build the current Sideband reviewer image before launching Docker reviews.");
   return info.Id;
 }
 export async function reviewStorageExists(pairId:string):Promise<boolean>{try{await dockerCommand(["volume","inspect",...reviewVolumes(pairId)]);return true;}catch{return false;}}
@@ -46,7 +47,9 @@ export class DockerReviewSession {
   harness(id:string,role:"primary"|"secondary",host:OmpHost):DockerHarness{const driver=new DockerHarness(this,id,role,host);this.drivers.set(id,driver);return driver;}
   private send(packet:object):void{this.wire?.send(packet);}
   private async ensure():Promise<void>{
-    const image=await inspectReviewImage(this.imageId??this.profile.image,undefined,this.backend.command);
+    const memory=await dockerMemory(this.backend.command),requested=this.profile.memoryMiB;
+    if(requested>memory.limitMiB)throw new Error(`This profile requests ${requested} MiB, but Docker has ${memory.totalMiB} MiB total and a ${memory.limitMiB} MiB safe reviewer ceiling. Lower the profile memory or increase Docker Desktop memory.`);
+    const image=await inspectReviewImage(this.imageId??this.profile.image,undefined,this.backend.command,this.imageId?undefined:"ida-9.5");
     if(!this.imageId){this.imageId=image;await this.rememberImage(image);}
     const volumes=reviewVolumes(this.pairId);
     for(const volume of volumes){
@@ -93,8 +96,8 @@ export class DockerReviewSession {
     this.ping=setInterval(()=>send({type:"ping"}),5000);
     try{
       await ready;
-      const primary=await reviewSecrets(this.profile,"primary");
-      await this.request("init",undefined,{repository:this.repository,primaryId:this.primaryId,githubToken:primary.githubToken},STARTUP_TIMEOUT_MS);
+      const [primary,idaLicense]=await Promise.all([reviewSecrets(this.profile,"primary"),reviewLicense(this.profile)]);
+      await this.request("init",undefined,{repository:this.repository,primaryId:this.primaryId,githubToken:primary.githubToken,idaLicense},STARTUP_TIMEOUT_MS);
     }finally{clearTimeout(timer);this.ready=undefined;}
   }
   private receive(packet:any):void{

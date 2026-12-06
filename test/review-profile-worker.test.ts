@@ -19,7 +19,7 @@ test("worker accepts a panel-created profile immediately and advertises it after
  const until=async(check:()=>Promise<boolean>)=>{const end=Date.now()+testTimeout(15000);while(!await check()){if(Date.now()>end)throw new Error("Profile inventory did not settle.");await new Promise(r=>setTimeout(r,20));}};
  try{
   await web.connect();await start();await until(async()=>(await list()).machines.some(row=>row.reviewWildcards===true));const machineId=worker!.machine.id;
-  const profile=await web.request<DockerReviewProfile>("control.review_profile",{machineId,profile:{label:"Synthetic profile",claudeToken:"fake-claude-test-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"fake-access",refresh:"fake-refresh",expires:1}}]})}});
+  const profile=await web.request<DockerReviewProfile>("control.review_profile",{machineId,profile:{label:"Synthetic profile",claudeToken:"fake-claude-test-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"fake-access",refresh:"fake-refresh",expires:1}}]}),idaInstallerPath:join(root,"ida-pro_95_x64linux.run"),idaLicense:'{"license":"fake-ida"}'}});
   assert.deepEqual(Object.keys(profile).sort(),["id","label","ready"]);assert.equal(profile.label,"Synthetic profile");assert.equal(typeof profile.ready,"boolean");
   assert.ok((await list()).machines[0]!.dockerReviews?.some(row=>row.id===profile.id));
   const settings=await web.request<any>("control.review_profile_settings",{machineId,profileId:profile.id});assert.equal(settings.editable,true);assert.equal(settings.secrets.primaryGithubToken,false);

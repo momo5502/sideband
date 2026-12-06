@@ -211,7 +211,7 @@ export class OrchestrationServer {
                     this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
             }
             this.changed();
-            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true, reviewSetup: true, reviewProfiles: true, reviewProfileEdit: true, reviewWildcards: true } } : { capabilities: { rename: true } }) };
+            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true, reviewSetup: true, reviewProfiles: true, reviewProfileEdit: true, reviewWildcards: true, reviewMemory: true } } : { capabilities: { rename: true } }) };
         }
         if (method === "control.room_credential") {
             const peer = this.peers.get(socket);
@@ -256,9 +256,11 @@ export class OrchestrationServer {
             const peer = this.peers.get(socket);
             if (browser || !peer)
                 throw new Error("Only a registered native peer can report features.");
-            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews", "reviewSetup", "reviewProfiles", "reviewProfileEdit", "reviewWildcards"]);
-            if (!Object.values(args).length || Object.entries(args).some(([key, value]) => key !== "dockerReviews" && value !== true))
+            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews", "reviewSetup", "reviewProfiles", "reviewProfileEdit", "reviewWildcards", "reviewMemoryMiB"]);
+            if (!Object.values(args).length || Object.entries(args).some(([key, value]) => !["dockerReviews", "reviewMemoryMiB"].includes(key) && value !== true))
                 throw new Error("Invalid capability.");
+            if (args.reviewMemoryMiB !== undefined && (!Number.isInteger(args.reviewMemoryMiB) || Number(args.reviewMemoryMiB) < 2048 || Number(args.reviewMemoryMiB) > 65536))
+                throw new Error("Invalid reviewer memory ceiling.");
             if (args.rename)
                 peer.rename = true;
             if (peer.kind === "worker") {
@@ -277,6 +279,8 @@ export class OrchestrationServer {
                     machine.reviewProfileEdit = true;
                 if (args.reviewWildcards)
                     machine.reviewWildcards = true;
+                if (args.reviewMemoryMiB !== undefined)
+                    machine.reviewMemoryMiB = Number(args.reviewMemoryMiB);
                 if (args.dockerReviews !== undefined) {
                     if (!Array.isArray(args.dockerReviews) || args.dockerReviews.length > 8)
                         throw new Error("Invalid Docker review profiles.");

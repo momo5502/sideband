@@ -162,7 +162,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true,reviewMemory:true } } : { capabilities: { rename: true } }) };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -193,11 +193,12 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards"]);
-      if (!Object.values(args).length || Object.entries(args).some(([key,value]) => key!=="dockerReviews"&&value !== true)) throw new Error("Invalid capability.");
+      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards","reviewMemoryMiB"]);
+      if (!Object.values(args).length || Object.entries(args).some(([key,value]) => !["dockerReviews","reviewMemoryMiB"].includes(key)&&value !== true)) throw new Error("Invalid capability.");
+      if(args.reviewMemoryMiB!==undefined&&(!Number.isInteger(args.reviewMemoryMiB)||Number(args.reviewMemoryMiB)<2048||Number(args.reviewMemoryMiB)>65536))throw new Error("Invalid reviewer memory ceiling.");
       if (args.rename) peer.rename = true;
       if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
-        if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;if(args.reviewWildcards)machine.reviewWildcards=true;
+        if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;if(args.reviewWildcards)machine.reviewWildcards=true;if(args.reviewMemoryMiB!==undefined)machine.reviewMemoryMiB=Number(args.reviewMemoryMiB);
         if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label","ready"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||v.ready!==undefined&&typeof v.ready!=="boolean")throw new Error("Invalid Docker profile ID or readiness.");return{id:v.id,label:text(v.label,"Docker profile label",100),...(v.ready!==undefined?{ready:v.ready as boolean}:{})};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
         await this.save("machine", peer.id, machine); }
       this.changed(); return {};

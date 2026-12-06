@@ -5,7 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { terminateTree } from "./process-tree.js";
 
 export type Executable = { command: string; args?: string[]; env?: Record<string, string> };
-export type HarnessRuntime = { isolated?: boolean; instructions?: string };
+export type HarnessRuntime = { isolated?: boolean; instructions?: string;mcpServers?:Record<string,{command:string;args?:string[];env?:Record<string,string>}> };
 export type ManagedTool = { name: string; label: string; description: string; parameters: object; loadMode: "essential" };
 export type OmpHost = {
   event(kind: string, text: string): void;
