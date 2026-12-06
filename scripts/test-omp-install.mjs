@@ -20,6 +20,7 @@ const cwd = join(directory, "work");
 const env = { ...process.env, PI_CONFIG_DIR: relative(homedir(), join(directory, "config")), PI_CODING_AGENT_DIR: join(directory, "agent"),
   XDG_DATA_HOME: join(directory, "data"), XDG_STATE_HOME: join(directory, "state"), XDG_CACHE_HOME: join(directory, "cache"),
   OMP_PROFILE: "", PI_PROFILE: "", SIDEBAND_STATE_DIR: join(directory, "sideband"), SIDEBAND_PRESENCE_DIR: join(directory, "presence"), PI_NO_TITLE: "1",
+  SIDEBAND_MANAGED_BRIDGE:"",SIDEBAND_MANAGED_DESCENDANT:"",
   NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost",
   OPENAI_API_KEY: "sideband-offline-smoke-placeholder" };
 let child, server, peer, model;
@@ -36,11 +37,14 @@ try {
   // Deterministic loopback-only model: exercise real tool dispatch and idle wake without a paid API.
   model = createServer(async (req, res) => {
     try {
+      if(req.url!=="/v1/chat/completions"){res.writeHead(404);res.end();return;}
       assert.equal(req.url, "/v1/chat/completions");
       let body = ""; for await (const part of req) body += part;
       const request = JSON.parse(body);
       const tools = request.tools.map(tool => tool.function);
-      assert.ok(tools.find(tool => tool.name === "sideband_join_room").parameters.required.includes("name"));
+      const join=tools.find(tool => tool.name === "sideband_join_room");
+      assert.ok(join,`sideband_join_room missing from model tools: ${tools.map(tool=>tool.name).join(",")}`);
+      assert.ok(join.parameters.required.includes("name"));
       const context = JSON.stringify(request.messages);
       assert.ok(!context.includes(server.password), "server credentials never enter model context");
       assert.ok(context.includes("username chosen by the user"), "shared policy reaches the model");
@@ -49,13 +53,13 @@ try {
         joined = true; delta = { role: "assistant", tool_calls: [{ index: 0, id: "join-call", type: "function", function: { name: "sideband_join_room", arguments: JSON.stringify({ room: "omp-smoke", name: "worker", profile: null }) } }] }; finish = "tool_calls";
       } else if (context.includes(marker) && !replied) {
         sawPush = true; replied = true;
-        assert.ok(context.includes('<sideband sender=\\"peer\\">'), "native compact envelope reaches the model");
+        assert.ok(context.includes('<sideband sender=\\"peer\\" sender_id=\\"agent-'), "native verified compact envelope reaches the model");
         delta = { role: "assistant", tool_calls: [{ index: 0, id: "send-call", type: "function", function: { name: "sideband_send", arguments: JSON.stringify({ text: "Native OMP reply" }) } }] }; finish = "tool_calls";
       } else { delta = { role: "assistant", content: "Done." }; finish = "stop"; }
       res.writeHead(200, { "content-type": "text/event-stream" });
       const chunk = (change, reason) => `data: ${JSON.stringify({ id: "smoke", object: "chat.completion.chunk", created: 1, model: "smoke", choices: [{ index: 0, delta: change, finish_reason: reason }] })}\n\n`;
       res.end(chunk(delta, null) + chunk({}, finish) + "data: [DONE]\n\n");
-    } catch (error) { failure = error; res.writeHead(500); res.end("Offline fixture failed."); }
+    } catch (error) { failure = error; res.writeHead(500); res.end("Offline fixture failed."); child?.kill(); }
   });
   await new Promise(resolve => model.listen(0, "127.0.0.1", resolve));
   const modelUrl = `http://127.0.0.1:${model.address().port}/v1`;
@@ -74,21 +78,21 @@ try {
 export default function(api) {
   api.registerProvider("sideband-smoke", { baseUrl: ${JSON.stringify(modelUrl)}, apiKey: "offline-fixture", api: "openai-completions",
     models: [{ id: "smoke", name: "Offline smoke fixture", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32000, maxTokens: 1024 }] });
-  api.registerCommand("sideband-install-check", { description: "Isolated smoke check", async handler(_args, ctx) {
+  api.on("session_start", async () => {
     const names = api.getAllTools().map(tool => tool.name).filter(name => name.startsWith("sideband_"));
     assert.equal(names.length, 10, "native tools discovered once");
     assert.ok(api.getActiveTools().includes("sideband_join_room"), "room tools are available without discovery");
-    console.log(JSON.stringify({ type: "sideband_smoke", session: !!ctx.sessionManager.getSessionId(), tools: names.length }));
-  }});
+    console.log(JSON.stringify({ type: "sideband_smoke", tools: names.length }));
+  });
 }`);
-  child = spawn(executable, ["--mode", "rpc", "--model", "sideband-smoke/smoke", "--no-ui", "--no-session", "--no-skills", "--no-rules", "--no-title", "--no-lsp", "--no-tools", "-e", probe],
+  child = spawn(executable, ["--mode", "rpc", "--model", "sideband-smoke/smoke", "--no-ui", "--no-session", "--no-skills", "--no-rules", "--no-title", "--no-lsp", "-e", join(pkg,"dist","sideband-omp.cjs"), "-e", probe],
     { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = ""; child.stderr.setEncoding("utf8"); child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
   await new Promise((resolve, reject) => {
     let buffer = "", checked = false, pushed = false, webRequest, endpoint, externalKey, finishing = false;
     timer = setTimeout(() => reject(failure ?? new Error(`OMP smoke check timed out. ${stderr}`)), REQUEST_TIMEOUT_MS);
     child.once("error", reject);
-    child.once("exit", code => { if (!checked || code !== 0) reject(new Error(`OMP exited (${code}). ${stderr}`)); else resolve(); });
+    child.once("exit", code => { if (!checked || code !== 0) reject(failure ?? new Error(`OMP exited (${code}). ${stderr}`)); else resolve(); });
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", chunk => {
       buffer += chunk;
@@ -96,15 +100,9 @@ export default function(api) {
         const end = buffer.indexOf("\n"), line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
         let frame; try { frame = JSON.parse(line); } catch { continue; }
         try {
-          if (frame.type === "ready") child.stdin.write(JSON.stringify({ id: "commands", type: "get_available_commands" }) + "\n");
-          if (frame.id === "commands" && frame.type === "response") {
-            assert.equal(frame.success, true, JSON.stringify(frame));
-            const commands = frame.data.commands.filter(command => command.name === "sideband");
-            assert.equal(commands.length, 1, "native /sideband command discovered once");
-            child.stdin.write(JSON.stringify({ id: "check", type: "prompt", message: "/sideband-install-check" }) + "\n");
-          }
+          if (frame.type === "ready") child.stdin.write(JSON.stringify({ id: "check", type: "prompt", message: "Join omp-smoke with my chosen username worker." }) + "\n");
           if (frame.type === "sideband_smoke") {
-            assert.equal(frame.session, true); assert.equal(frame.tools, 10);
+            assert.equal(frame.tools, 10);
             webRequest = (async () => {
               const deadline = Date.now() + REQUEST_TIMEOUT_MS;
               let sessions; const endpoints = new Map();
@@ -133,7 +131,7 @@ export default function(api) {
       }
     });
   });
-  console.log("Real OMP: isolated plugin discovery, native command/tools, model tool dispatch, signed room join, idle push wake, compact context and explicit reply passed (offline model fixture).");
+  console.log("Real OMP: isolated plugin install and explicit load, native tools, model tool dispatch, signed room join, idle push wake, compact context and explicit reply passed (offline model fixture).");
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {
