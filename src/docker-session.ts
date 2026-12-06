@@ -8,6 +8,7 @@ import { reviewLicense,reviewRepository, reviewSecrets, type LocalDockerProfile 
 import {dockerMemory} from "./docker-memory.js";
 import { REQUEST_TIMEOUT_MS, STARTUP_TIMEOUT_MS } from "./timeouts.js";
 
+export const REVIEW_ANALYSIS="ida-9.5-nexus-1";
 export const reviewContainer = (pairId:string) => `sideband-review-${pairId}`;
 export const reviewVolumes = (pairId:string) => ["work","state","analysis"].map(kind=>`${reviewContainer(pairId)}-${kind}`);
 export function dockerCommand(args:string[],signal?:AbortSignal):Promise<string>{return new Promise((resolve,reject)=>execFile("docker",args,{windowsHide:true,timeout:REQUEST_TIMEOUT_MS,maxBuffer:1024*1024,signal},(error,stdout,stderr)=>error?reject(new Error(`Docker ${args[0]} failed: ${String(stderr).slice(0,512)||"check that the Linux engine is running."}`)):resolve(stdout)));}
@@ -61,9 +62,9 @@ export class DockerReviewSession {
       let pinned:ReviewImageInfo|undefined;
       try{pinned=await reviewImageInfo(this.imageId,undefined,this.backend.command);}
       catch(error){if(!/No such (?:image|object)/i.test(error instanceof Error?error.message:String(error)))throw error;}
-      if(!pinned||pinned.analysis!=="ida-9.5"){this.legacyImageId=this.imageId;this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,"ida-9.5");this.migratingLegacyImage=true;}
+      if(!pinned||pinned.analysis!==REVIEW_ANALYSIS){this.legacyImageId=this.imageId;this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,REVIEW_ANALYSIS);this.migratingLegacyImage=true;}
     }
-    else{this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,"ida-9.5");await this.rememberImage(this.imageId);}
+    else{this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,REVIEW_ANALYSIS);await this.rememberImage(this.imageId);}
     const volumes=reviewVolumes(this.pairId);
     for(const volume of volumes){
       let info:any;try{[info]=JSON.parse(await this.backend.command(["volume","inspect",volume]));}catch{if(this.storageCreated)throw new Error("Saved Docker review storage is missing. Remaining volumes and session records were preserved.");await this.backend.command(["volume","create","--label",`sideband.pair=${this.pairId}`,"--label",`sideband.machine=${this.machineId}`,volume]);[info]=JSON.parse(await this.backend.command(["volume","inspect",volume]));}

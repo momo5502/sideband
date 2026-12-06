@@ -49,7 +49,7 @@ for(const initiallyExists of [false,true])test(`failed ${initiallyExists?"existi
    if(args[0]==="buildx"&&args[1]==="inspect"){if(!exists)throw new Error("absent");return "Driver: docker-container\n";}
    if(args[0]==="buildx"&&args[1]==="rm"){exists=false;return "";}
    if(args[0]==="container")return JSON.stringify([{HostConfig:{Memory:4*1024**3,CpuQuota:200000}}]);
-   if(args[0]==="image")return JSON.stringify([{Os:"linux",Id:`sha256:${"a".repeat(64)}`,Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":"ida-9.5"}}}]);
+   if(args[0]==="image")return JSON.stringify([{Os:"linux",Id:`sha256:${"a".repeat(64)}`,Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":"ida-9.5-nexus-1"}}}]);
    return "";
   }
   protected override async run(args:string[]){calls.push(args);if(args[1]==="create")exists=true;if(args.includes("--bootstrap")&&fail)throw new Error("synthetic bootstrap failure");return "";}

@@ -22,7 +22,7 @@ import { browseFolders, existingFolder } from "./worker-folders.js";
 import { presenceKey, readPluginPresence } from "./plugin-presence.js";
 import { requestPlugin, type PluginEndpoint } from "./plugin-control.js";
 import { loadDockerProfiles, reviewRepository, type LocalDockerProfile } from "./docker-profiles.js";
-import { dockerCommand, inspectReviewImage } from "./docker-session.js";
+import { dockerCommand, inspectReviewImage, REVIEW_ANALYSIS } from "./docker-session.js";
 import {dockerMemory} from "./docker-memory.js";
 import type { DockerPairConfig, SavedDockerPair } from "./docker-review-runner.js";
 import {ReviewWorkflows,workflowText} from "./review-workflow.js";
@@ -203,7 +203,7 @@ export class Worker {
     }catch(error){if(!this.closing)this.options.onError?.(error as Error);}
     try{this.reviewMemoryMiB=(await dockerMemory(dockerCommand,this.probes.signal)).limitMiB;}catch{this.reviewMemoryMiB=undefined;}
     this.machine.dockerReviews=[];
-    for(const {id,label,image} of this.dockerProfiles.values()){let ready=false;try{await inspectReviewImage(image,this.probes.signal,dockerCommand,"ida-9.5");ready=true;}catch{}this.machine.dockerReviews.push({id,label,ready});}
+    for(const {id,label,image} of this.dockerProfiles.values()){let ready=false;try{await inspectReviewImage(image,this.probes.signal,dockerCommand,REVIEW_ANALYSIS);ready=true;}catch{}this.machine.dockerReviews.push({id,label,ready});}
     this.reviewerBuild=new ReviewerBuild(this.options.entry,this.machine.id,join(this.root,".reviewer-build"),async()=>{
       await this.store!.registry.change(()=>this.store!.registry.put("meta","review-build-active",{owner:this.owner}));
       if((await dockerCommand(["ps","--filter",`label=sideband.machine=${this.machine.id}`,"--filter","label=sideband.pair","--format","{{.ID}}"],this.probes.signal)).trim())throw new Error("Stop running reviewer pairs on this worker before building an image.");
@@ -317,7 +317,7 @@ export class Worker {
         const {version}=await reviewerPackage(this.options.entry);
         const profile=await createReviewProfile(this.root,this.store.registry,command.params,`sideband-reviewer:sideband-${version}`,await this.configuredProfiles());
         this.dockerProfiles.set(profile.id,profile);
-        let ready=false;try{await inspectReviewImage(profile.image,this.probes.signal,dockerCommand,"ida-9.5");ready=true;}catch{}
+        let ready=false;try{await inspectReviewImage(profile.image,this.probes.signal,dockerCommand,REVIEW_ANALYSIS);ready=true;}catch{}
         const publicProfile={id:profile.id,label:profile.label,ready};
         this.machine.dockerReviews??=[];this.machine.dockerReviews.push(publicProfile);
         await this.client.request("control.reply",{id:command.id,result:publicProfile});

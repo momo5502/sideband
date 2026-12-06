@@ -55,11 +55,19 @@ loopback to the selected worker and are stored in private files under
 values. Treat worker backups as secret.
 
 At container initialization, the host sends the license over the existing
-private controller wire. The container writes one copy into each reviewer's
-fresh `/tmp/sideband-home/AGENT_ID/.idapro` directory, points `IDA_LICENSE` at
-that file, and accepts the EULA only in the same fresh `IDAUSR`. `/tmp` is a new
-bounded tmpfs on every container start. The license is not stored in the image,
-named volumes, checkout or `/analysis`.
+private controller wire. The container writes one `idapro.hexlic` copy into
+each reviewer's fresh `/tmp/sideband-home/AGENT_ID/.idapro` directory. This is
+both IDA's default local-license name and the explicit `IDA_LICENSE` target, so
+the OMP extension's restricted child environment cannot drop license access.
+The EULA is accepted only in the same fresh `IDAUSR`. `/tmp` is a new bounded
+tmpfs on every container start. The license is not stored in the image, named
+volumes, checkout or `/analysis`.
+
+Both reviewers use the same fresh mode-0700 `/tmp/sideband-nexus` directory, so
+IDA Nexus can attach both MCP clients to one database worker and one license
+seat. Per-agent MCP state and logs remain under each private home. Nexus sockets,
+tokens and leases disappear with the container; they never persist in
+`/analysis`.
 
 Both reviewers run as the same UID and can read each other's runtime credentials,
 including the IDA license. Model and GitHub requests can exfiltrate data through
@@ -128,14 +136,14 @@ changes, the worker recreates only its builder registration while retaining the
 cache. Running reviewer pairs must be stopped before a build.
 
 The image is tagged `sideband-reviewer:sideband-VERSION`, labeled
-`io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5`,
+`io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5-nexus-1`,
 then pinned by immutable digest at first launch. A saved pair keeps a compatible
-IDA image digest. After updating Sideband, archive a stopped pre-IDA pair,
-then Resume it from Archived so the current controller performs the migration.
-Sideband validates the old container's isolation, replaces only that stopped
-container with the current IDA image, and preserves all three named volumes
-and native sessions. Recovery by an already-current controller also performs
-the same migration.
+IDA image digest. After updating Sideband, archive a stopped pair whose saved
+image is incompatible, then Resume it from Archived so the current controller
+performs the migration. Sideband validates the old container's isolation,
+replaces only that stopped container with the current IDA image, and preserves
+all three named volumes and native sessions. Recovery by an already-current
+controller performs the same migration.
 
 ## Verification
 

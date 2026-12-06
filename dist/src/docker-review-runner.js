@@ -81,7 +81,7 @@ export async function runDockerReviewRunner() {
         }
         session = new DockerReviewSession(config.pairId, config.machineId, profile, metadata.repository, primary.id, instructions, async (imageId, migrated) => { metadata.imageId = imageId; await store.registry.change(() => store.registry.put("docker-review", config.pairId, metadata)); if (migrated)
             for (const runner of runners)
-                runner.notice("Reviewer container migrated during resume or controller recovery from the saved legacy image to the current IDA image; work, state and analysis volumes were preserved."); }, metadata.imageId);
+                runner.notice("Reviewer container migrated during resume or controller recovery from the saved incompatible image to the current shared-Nexus IDA image; work, state and analysis volumes were preserved."); }, metadata.imageId);
         await Promise.all(runners.map(runner => runner.start()));
         refresh = new WorkflowRefresh(store.registry, config.pairId, document, () => acting || !runners.every(runner => runner.workflowIdle) ? [] : runners.map(runner => { const epoch = runner.workflowEpoch; return { id: runner.agent.id, epoch, inject: (text) => runner.injectWorkflow(text, epoch) }; }), Date.now, !config.recover);
         let lastError = "";

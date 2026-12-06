@@ -4,7 +4,7 @@ import {spawn} from "node:child_process";
 import {mkdir,mkdtemp,readFile,writeFile,copyFile,realpath,rm,stat,lstat,link} from "node:fs/promises";
 import {COPYFILE_FICLONE} from "node:constants";
 import {dirname,join,relative,isAbsolute} from "node:path";
-import {dockerCommand,inspectReviewImage} from "./docker-session.js";
+import {dockerCommand,inspectReviewImage,REVIEW_ANALYSIS} from "./docker-session.js";
 import {dockerMemory} from "./docker-memory.js";
 import {terminateTree} from "./process-tree.js";
 import type {LocalDockerProfile} from "./docker-profiles.js";
@@ -92,7 +92,7 @@ export class ReviewerBuild{
    const [builder]=JSON.parse(await this.command(["container","inspect",`buildx_buildkit_${this.name}0`]));
    if(builder?.HostConfig?.Memory!==builderMiB*1024**2||builder.HostConfig.CpuQuota!==200000)throw new Error("The reviewer builder does not match the Docker memory safety limit.");this.builderKnown=true;
    await this.run(["buildx","build","--builder",this.name,"--load","--pull=false","--progress","plain","--target","ida-reviewer","--build-context",`ida-installer=${installerContext}`,...['HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].flatMap(name=>['--build-arg',`${name}=`]),"-f",join(context,"containers/reviewer/Dockerfile"),"-t",image,context]);
-   this.abort!.signal.throwIfAborted();await inspectReviewImage(image,undefined,(args,signal)=>this.command(args,signal),"ida-9.5");await this.done(profile.id,image);
+   this.abort!.signal.throwIfAborted();await inspectReviewImage(image,undefined,(args,signal)=>this.command(args,signal),REVIEW_ANALYSIS);await this.done(profile.id,image);
   }finally{if(!relative(this.cache,context).startsWith("context-")||!relative(this.cache,installerContext).startsWith("ida-installer-"))throw new Error("Unsafe build context cleanup.");await Promise.all([rm(context,{recursive:true,force:true}),rm(installerContext,{recursive:true,force:true})]);}
  }
  async cancel(){if(this.task){this.abort!.abort();if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.task;}return this.state;}

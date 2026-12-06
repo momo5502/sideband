@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile, copyFile, realpath, rm, stat, lstat, link } from "node:fs/promises";
 import { COPYFILE_FICLONE } from "node:constants";
 import { dirname, join, relative, isAbsolute } from "node:path";
-import { dockerCommand, inspectReviewImage } from "./docker-session.js";
+import { dockerCommand, inspectReviewImage, REVIEW_ANALYSIS } from "./docker-session.js";
 import { dockerMemory } from "./docker-memory.js";
 import { terminateTree } from "./process-tree.js";
 const assets = ["package.json", ...['sideband.cjs', 'sideband-omp.cjs', 'sideband-pi.cjs', 'THIRD_PARTY_NOTICES.txt'].map(file => `dist/${file}`), ...["Dockerfile", "Dockerfile.dockerignore", "install-harnesses.mjs", "install-ida.mjs", "ida-smoke.mjs", "reviewer-askpass", "versions.json", "sideband", "entrypoint", "smoke.mjs", "omp-schema.mjs", "claude-shell-smoke.mjs"].map(file => `containers/reviewer/${file}`)];
@@ -213,7 +213,7 @@ export class ReviewerBuild {
             this.builderKnown = true;
             await this.run(["buildx", "build", "--builder", this.name, "--load", "--pull=false", "--progress", "plain", "--target", "ida-reviewer", "--build-context", `ida-installer=${installerContext}`, ...['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].flatMap(name => ['--build-arg', `${name}=`]), "-f", join(context, "containers/reviewer/Dockerfile"), "-t", image, context]);
             this.abort.signal.throwIfAborted();
-            await inspectReviewImage(image, undefined, (args, signal) => this.command(args, signal), "ida-9.5");
+            await inspectReviewImage(image, undefined, (args, signal) => this.command(args, signal), REVIEW_ANALYSIS);
             await this.done(profile.id, image);
         }
         finally {

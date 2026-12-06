@@ -23,6 +23,7 @@ async function command(executable:string,args:string[],cwd:string,env:NodeJS.Pro
 export async function runDockerContainer():Promise<void>{
   if(process.platform!=="linux"||process.getuid?.()===0)throw new Error("Reviewer runtime requires non-root Linux.");
   process.umask(0o077);
+  const sharedNexus="/tmp/sideband-nexus";
   const drivers=new Map<string,ManagedHarness>(),operations=new Map<string,Promise<unknown>>(),idaReady=new Set<string>();
   const tools=new Map<string,{resolve(value:unknown):void;reject(error:Error):void;timer:NodeJS.Timeout}>();
   let wire:DockerWire,proxyPort=0,stopped=false,initialized=false,idaLicense="",lastPing=Date.now();
@@ -34,7 +35,7 @@ export async function runDockerContainer():Promise<void>{
     const home=`/tmp/sideband-home/${id}`;
     return{...process.env,HOME:home,XDG_CONFIG_HOME:`${home}/.config`,XDG_CACHE_HOME:`${home}/.cache`,PI_CODING_AGENT_DIR:`${home}/.omp/agent`,CLAUDE_CONFIG_DIR:`${home}/.claude`,
       CLAUDE_CODE_OAUTH_TOKEN:secrets.claudeToken??"",CLAUDE_CODE_DISABLE_AUTO_MEMORY:"1",GH_TOKEN:secrets.githubToken??"",GITHUB_TOKEN:"",ANTHROPIC_API_KEY:"",OPENAI_API_KEY:"",
-      IDAUSR:`${home}/.idapro`,IDA_LICENSE:`${home}/.idapro/ida.hexlic`,IDA_MCP_ID:`sideband-${id}`,IDA_MCP_STATE_DIR:`${home}/.idapro/mcp`,IDA_NEXUS_STATE_DIR:`${home}/.idapro/nexus`,
+      IDAUSR:`${home}/.idapro`,IDA_LICENSE:`${home}/.idapro/idapro.hexlic`,IDA_MCP_ID:`sideband-${id}`,IDA_MCP_STATE_DIR:`${home}/.idapro/mcp`,IDA_NEXUS_STATE_DIR:sharedNexus,
       HTTP_PROXY:`http://127.0.0.1:${proxyPort}`,HTTPS_PROXY:`http://127.0.0.1:${proxyPort}`,http_proxy:`http://127.0.0.1:${proxyPort}`,https_proxy:`http://127.0.0.1:${proxyPort}`,
       NO_PROXY:"localhost,127.0.0.1,::1",no_proxy:"localhost,127.0.0.1,::1",NODE_USE_ENV_PROXY:"1",GIT_TERMINAL_PROMPT:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:`${home}/gitconfig`,GIT_ASKPASS:"/usr/local/bin/reviewer-askpass",
       GIT_CONFIG_COUNT:"6",GIT_CONFIG_KEY_0:"core.hooksPath",GIT_CONFIG_VALUE_0:"/dev/null",GIT_CONFIG_KEY_1:"core.fsmonitor",GIT_CONFIG_VALUE_1:"false",GIT_CONFIG_KEY_2:"credential.helper",GIT_CONFIG_VALUE_2:"",GIT_CONFIG_KEY_3:"protocol.file.allow",GIT_CONFIG_VALUE_3:"never",GIT_CONFIG_KEY_4:"protocol.ext.allow",GIT_CONFIG_VALUE_4:"never",GIT_CONFIG_KEY_5:"safe.bareRepository",GIT_CONFIG_VALUE_5:"explicit"};
@@ -57,8 +58,8 @@ export async function runDockerContainer():Promise<void>{
     }
     if(await lstat(`${state}/omp-auth/agent.db`).catch(()=>undefined))await resetOmpDatabase(`${state}/omp-auth/agent.db`,"/usr/local/share/sideband-reviewer/omp-schema.json");
     await mkdir(`${root}/.claude`,{recursive:true,mode:0o700});await mkdir(`${root}/.omp`,{recursive:true,mode:0o700});
-    await directory(`${root}/.idapro`);await directory(`${root}/.idapro/mcp`);await directory(`${root}/.idapro/nexus`);
-    await writeFile(`${root}/.idapro/ida.hexlic`,idaLicense,{mode:0o600});
+    await directory(`${root}/.idapro`);await directory(`${root}/.idapro/mcp`);
+    await writeFile(`${root}/.idapro/idapro.hexlic`,idaLicense,{mode:0o600});
     if(!idaReady.has(id)){await command("/opt/ida-mcp/.venv/bin/python",["-c",'import idapro; import ida_pro, ida_registry; ida_registry.reg_write_int("EULA 90" if ida_pro.IDA_SDK_VERSION < 950 else "EULA 95", 1)'],root,environment(id,{}));idaReady.add(id);}
     for(const [path,target] of [[`${root}/.claude/projects`,`${state}/claude-projects`],[`${root}/.omp/agent`,`${state}/omp-auth`]]){
       if(!await lstat(path!).catch(()=>undefined))await symlink(target!,path!);
@@ -69,7 +70,7 @@ export async function runDockerContainer():Promise<void>{
   async function request(packet:any):Promise<unknown>{
     if(packet.method==="init"){
       if(initialized||typeof packet.params?.repository!=="string"||!/^https:\/\//.test(packet.params.repository)||!uuid(packet.params.primaryId)||typeof packet.params.idaLicense!=="string"||!packet.params.idaLicense.trim()||Buffer.byteLength(packet.params.idaLicense)>32*1024)throw new Error("Invalid container initialization.");
-      idaLicense=packet.params.idaLicense;initialized=true;await home(packet.params.primaryId);await mkdir("/analysis",{recursive:true});
+      idaLicense=packet.params.idaLicense;initialized=true;await directory(sharedNexus);await home(packet.params.primaryId);await mkdir("/analysis",{recursive:true});
       const existing=await lstat("/workspace/repo").catch(()=>undefined);
       if(existing&&!existing.isDirectory())throw new Error("Shared checkout is not a directory.");
       if(!existing)await command("git",["clone","--",packet.params.repository,"repo"],"/workspace",environment(packet.params.primaryId,{githubToken:packet.params.githubToken}));
@@ -88,7 +89,7 @@ export async function runDockerContainer():Promise<void>{
       }
       const host:OmpHost={event:(kind,text)=>{if(text)send({type:"event",agent:id,kind,text:Buffer.from(text).subarray(0,8192).toString("utf8")});},state:state=>send({type:"state",agent:id,state}),exit:()=>send({type:"agent.exit",agent:id}),
         tool:(name,args)=>new Promise((resolve,reject)=>{if(tools.size>=64){reject(new Error("Room request backlog is full."));return;}const requestId=randomUUID(),timer=setTimeout(()=>{tools.delete(requestId);reject(new Error("Room request timed out."));},REQUEST_TIMEOUT_MS);tools.set(requestId,{resolve,reject,timer});send({type:"tool",id:requestId,agent:id,name,args});})};
-      const instructions=`Your role is ${options.role}. The shared checkout is /workspace/repo; use that absolute directory for source reads and GitHub/Git commands. Your private scratch is ${state}/scratch. Harness startup uses a fresh trusted home so repository configuration cannot auto-load. Persisted Git configuration is reset on container restart: primary must run git submodule sync --recursive before updating submodules, and inspect PR-controlled submodule URLs. Official Hex-Rays IDA MCP tools are available as ida_* tools. Keep binaries and generated IDA databases in /analysis, close databases when finished to release the license seat, and do not install or load repository-provided IDA plugins or startup scripts.\n\n${typeof options.instructions==="string"?options.instructions:""}`;
+      const instructions=`Your role is ${options.role}. The shared checkout is /workspace/repo; use that absolute directory for source reads and GitHub/Git commands. Your private scratch is ${state}/scratch. Harness startup uses a fresh trusted home so repository configuration cannot auto-load. Persisted Git configuration is reset on container restart: primary must run git submodule sync --recursive before updating submodules, and inspect PR-controlled submodule URLs. Official Hex-Rays IDA MCP tools are available as ida_* tools. Both reviewers share one trusted IDA Nexus worker and should open the same database path in /analysis when possible; treat the other reviewer's annotations as unverified, avoid conflicting edits, and fall back to a copied database only if shared attachment fails. Close databases when finished to release your Nexus lease, and do not install or load repository-provided IDA plugins or startup scripts.\n\n${typeof options.instructions==="string"?options.instructions:""}`;
       await directory(join(state,"scratch"));
       const driver=options.role==="primary"?new ManagedClaude({command:"claude",env:env as Record<string,string>},root,join(state,"sessions"),host,process.argv[1]!,join(root,".claude"),{isolated:true,instructions,mcpServers:{ida:{command:"/opt/ida-mcp/.venv/bin/ida-mcp",args:["stdio","--agent=claude-code"]}}}):new ManagedOmp({command:"omp",args:["-e","/opt/ida-mcp/extension/omp.ts"],env:env as Record<string,string>},root,join(state,"sessions"),host,{isolated:true,instructions});
       drivers.set(id,driver);

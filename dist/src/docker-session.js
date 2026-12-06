@@ -6,6 +6,7 @@ import { managedTools } from "./managed-omp.js";
 import { reviewLicense, reviewRepository, reviewSecrets } from "./docker-profiles.js";
 import { dockerMemory } from "./docker-memory.js";
 import { REQUEST_TIMEOUT_MS, STARTUP_TIMEOUT_MS } from "./timeouts.js";
+export const REVIEW_ANALYSIS = "ida-9.5-nexus-1";
 export const reviewContainer = (pairId) => `sideband-review-${pairId}`;
 export const reviewVolumes = (pairId) => ["work", "state", "analysis"].map(kind => `${reviewContainer(pairId)}-${kind}`);
 export function dockerCommand(args, signal) { return new Promise((resolve, reject) => execFile("docker", args, { windowsHide: true, timeout: REQUEST_TIMEOUT_MS, maxBuffer: 1024 * 1024, signal }, (error, stdout, stderr) => error ? reject(new Error(`Docker ${args[0]} failed: ${String(stderr).slice(0, 512) || "check that the Linux engine is running."}`)) : resolve(stdout))); }
@@ -93,14 +94,14 @@ export class DockerReviewSession {
                 if (!/No such (?:image|object)/i.test(error instanceof Error ? error.message : String(error)))
                     throw error;
             }
-            if (!pinned || pinned.analysis !== "ida-9.5") {
+            if (!pinned || pinned.analysis !== REVIEW_ANALYSIS) {
                 this.legacyImageId = this.imageId;
-                this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, "ida-9.5");
+                this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, REVIEW_ANALYSIS);
                 this.migratingLegacyImage = true;
             }
         }
         else {
-            this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, "ida-9.5");
+            this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, REVIEW_ANALYSIS);
             await this.rememberImage(this.imageId);
         }
         const volumes = reviewVolumes(this.pairId);

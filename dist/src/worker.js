@@ -17,7 +17,7 @@ import { browseFolders, existingFolder } from "./worker-folders.js";
 import { presenceKey, readPluginPresence } from "./plugin-presence.js";
 import { requestPlugin } from "./plugin-control.js";
 import { loadDockerProfiles, reviewRepository } from "./docker-profiles.js";
-import { dockerCommand, inspectReviewImage } from "./docker-session.js";
+import { dockerCommand, inspectReviewImage, REVIEW_ANALYSIS } from "./docker-session.js";
 import { dockerMemory } from "./docker-memory.js";
 import { ReviewWorkflows, workflowText } from "./review-workflow.js";
 import { ReviewerBuild, reviewerPackage } from "./reviewer-build.js";
@@ -275,7 +275,7 @@ export class Worker {
         for (const { id, label, image } of this.dockerProfiles.values()) {
             let ready = false;
             try {
-                await inspectReviewImage(image, this.probes.signal, dockerCommand, "ida-9.5");
+                await inspectReviewImage(image, this.probes.signal, dockerCommand, REVIEW_ANALYSIS);
                 ready = true;
             }
             catch { }
@@ -464,7 +464,7 @@ export class Worker {
                 this.dockerProfiles.set(profile.id, profile);
                 let ready = false;
                 try {
-                    await inspectReviewImage(profile.image, this.probes.signal, dockerCommand, "ida-9.5");
+                    await inspectReviewImage(profile.image, this.probes.signal, dockerCommand, REVIEW_ANALYSIS);
                     ready = true;
                 }
                 catch { }

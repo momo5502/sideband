@@ -36,7 +36,7 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
   await writeFile(join(directory,"claude"),'#!/bin/sh\nexec node /test/harness.mjs claude "$@"\n');
   await writeFile(join(directory,"omp"),'#!/bin/sh\nexec node /test/harness.mjs omp "$@"\n');
   await writeFile(join(directory,"git"),'#!/bin/sh\nif [ "$1" = clone ]; then mkdir -p /workspace/repo; /usr/bin/git init -q /workspace/repo; printf original > /workspace/repo/shared.txt; exit 0; fi\nexec /usr/bin/git "$@"\n');
-  await writeFile(join(directory,"Dockerfile"),`FROM ${image}\nUSER root\nCOPY harness.mjs /test/harness.mjs\nCOPY --chmod=0755 claude omp git /usr/local/bin/\nRUN mkdir -p /opt/ida-mcp/.venv/bin && ln -s /bin/true /opt/ida-mcp/.venv/bin/python\nLABEL io.sideband.reviewer.analysis=\"ida-9.5\"\nUSER node:node\n`);
+  await writeFile(join(directory,"Dockerfile"),`FROM ${image}\nUSER root\nCOPY harness.mjs /test/harness.mjs\nCOPY --chmod=0755 claude omp git /usr/local/bin/\nRUN mkdir -p /opt/ida-mcp/.venv/bin && ln -s /bin/true /opt/ida-mcp/.venv/bin/python\nLABEL io.sideband.reviewer.analysis=\"ida-9.5-nexus-1\"\nUSER node:node\n`);
   try{await dockerCommand(["build","--load","-t",fixtureImage,directory]);}
   catch(error){await dockerCommand(["image","rm",fixtureImage]).catch(()=>{});assert.ok(directory.startsWith(join(tmpdir(),"sideband-docker-review-")));await rm(directory,{recursive:true,force:true});throw error;}
   const profiles=join(directory,"docker-reviews.json");
@@ -56,6 +56,10 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     assert.equal(container.HostConfig.NetworkMode,"none");assert.equal(container.HostConfig.ReadonlyRootfs,true);assert.equal(container.Config.User,"1000:1000");assert.deepEqual(container.HostConfig.CapDrop,["ALL"]);
     assert.ok(container.Mounts.every((mount:any)=>mount.Type==="volume"&&reviewVolumes(pairId).includes(mount.Name)));
     assert.ok(!JSON.stringify(container.Config).includes(server.password));assert.ok(!JSON.stringify(container.Config).includes("fake-claude-token"));
+    const idaRuntime=JSON.parse(await dockerCommand(["exec",reviewContainer(pairId),"node","-e",String.raw`const fs=require('node:fs');const primary=JSON.parse(fs.readFileSync('/tmp/fixture-ida-claude.json')),secondary=JSON.parse(fs.readFileSync('/tmp/fixture-ida-omp.json')),licenses=[primary.license,secondary.license],nexus=fs.lstatSync(primary.nexus);console.log(JSON.stringify({primary,secondary,sameLicense:fs.readFileSync(licenses[0]).equals(fs.readFileSync(licenses[1])),licenseModes:licenses.map(file=>fs.statSync(file).mode&0o777),nexusMode:nexus.mode&0o777,nexusDirectory:nexus.isDirectory(),nexusLink:nexus.isSymbolicLink()}));`]));
+    assert.equal(idaRuntime.primary.nexus,"/tmp/sideband-nexus");assert.equal(idaRuntime.secondary.nexus,idaRuntime.primary.nexus);assert.notEqual(idaRuntime.primary.mcp,idaRuntime.secondary.mcp);
+    assert.match(idaRuntime.primary.license,/\/idapro\.hexlic$/);assert.match(idaRuntime.secondary.license,/\/idapro\.hexlic$/);assert.equal(idaRuntime.sameLicense,true);assert.deepEqual(idaRuntime.licenseModes,[0o600,0o600]);
+    assert.deepEqual({directory:idaRuntime.nexusDirectory,link:idaRuntime.nexusLink,mode:idaRuntime.nexusMode},{directory:true,link:false,mode:0o700});
     await action(primaryId,"prompt","announce");await action(secondaryId,"prompt","announce");await until(()=>received.includes("primary announcement")&&received.includes("secondary announcement"));
     await peer.send("room push");await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("room push")));
     const workflow=await web.request<{version:number;text:string}>("control.review_workflow",{agentId:primaryId});assert.equal(workflow.text,"operator workflow one");

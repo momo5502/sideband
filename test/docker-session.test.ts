@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {resolve} from "node:path";
-import {DockerReviewSession,boundedRoomToolResult} from "../src/docker-session.js";
+import {DockerReviewSession,boundedRoomToolResult,REVIEW_ANALYSIS} from "../src/docker-session.js";
 import {dockerProfile} from "../src/docker-profiles.js";
 import {dockerMemoryBudget} from "../src/docker-memory.js";
 import {testTimeout} from "./waits.js";
@@ -26,7 +26,7 @@ test("stop during Docker preparation fences a late create before attach",{timeou
   attach:()=>{attached++;throw new Error("Unexpected attach");},
   command:async args=>{
    if(args[0]==="info")return String(4*1024**3);
-   if(args[0]==="image")return JSON.stringify([{Id:`sha256:${"a".repeat(64)}`,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":"ida-9.5"}}}]);
+   if(args[0]==="image")return JSON.stringify([{Id:`sha256:${"a".repeat(64)}`,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":REVIEW_ANALYSIS}}}]);
    if(args[0]==="volume")return JSON.stringify([{Labels:{"sideband.pair":pair,"sideband.machine":machine}}]);
    if(args[0]==="container")throw new Error("No container yet");
    if(args[0]==="create"){creating.finish();await release.promise;}
@@ -43,7 +43,7 @@ test("another stop cancels a resume waiting for its previous shutdown",{timeout:
  const before=session.stop();await stopping.promise;const failed=assert.rejects(session.start(),/cancelled/);const after=session.stop();release.finish();await Promise.all([before,after,failed]);assert.equal(images,0);assert.equal(attached,0);
 });
 
-test("legacy saved pairs replace only the container image and leave the old pin on startup failure",async()=>{
+test("saved incompatible pairs replace only the container image and leave the old pin on startup failure",async()=>{
  const pair=randomUUID(),machine=randomUUID(),oldId=`sha256:${"b".repeat(64)}`,currentId=`sha256:${"a".repeat(64)}`,volumes=["work","state","analysis"].map(kind=>`sideband-review-${pair}-${kind}`);
  const calls:string[][]=[];let remembered="",migrated=false;
  const session=new DockerReviewSession(pair,machine,profile,"https://github.com/example/repo.git",randomUUID(),"",async(image,isMigration)=>{remembered=image;migrated=!!isMigration;},oldId,{
@@ -51,7 +51,7 @@ test("legacy saved pairs replace only the container image and leave the old pin 
   command:async args=>{
    calls.push(args);
    if(args[0]==="info")return String(4*1024**3);
-   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ghidra-11.3.2":"ida-9.5";return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
+   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ida-9.5":REVIEW_ANALYSIS;return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
    if(args[0]==="volume")return JSON.stringify([{Labels:{"sideband.pair":pair,"sideband.machine":machine}}]);
    if(args[0]==="container")return JSON.stringify([savedContainer(pair,machine,oldId,volumes)]);
    return"";
@@ -65,14 +65,14 @@ test("legacy saved pairs replace only the container image and leave the old pin 
  assert.equal(migrated,false);
 });
 
-test("legacy image migration refuses to remove a running saved container",async()=>{
+test("incompatible image migration refuses to remove a running saved container",async()=>{
  const pair=randomUUID(),machine=randomUUID(),oldId=`sha256:${"b".repeat(64)}`,currentId=`sha256:${"a".repeat(64)}`,volumes=["work","state","analysis"].map(kind=>`sideband-review-${pair}-${kind}`),calls:string[][]=[];
  const session=new DockerReviewSession(pair,machine,profile,"https://github.com/example/repo.git",randomUUID(),"",async()=>{throw new Error("must not repin");},oldId,{
   attach:()=>{throw new Error("must not attach");},
   command:async args=>{
    calls.push(args);
    if(args[0]==="info")return String(4*1024**3);
-   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ghidra-11.3.2":"ida-9.5";return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
+   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ida-9.5":REVIEW_ANALYSIS;return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
    if(args[0]==="volume")return JSON.stringify([{Labels:{"sideband.pair":pair,"sideband.machine":machine}}]);
    if(args[0]==="container")return JSON.stringify([savedContainer(pair,machine,oldId,volumes,true)]);
    return"";
