@@ -10,7 +10,7 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} room-
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 });
   const profile = { server: `127.0.0.1:${server.port}`, password: server.password };
   const laptop = new RoomClient(profile), workstation = new RoomClient(profile), runner = new RoomClient(profile, "build-agent"), peer = new RoomClient(profile, "peer");
-  const laptopId = randomUUID(), workstationId = randomUUID(), agentId = randomUUID();
+  const laptopId = randomUUID(), workstationId = randomUUID(), agentId = randomUUID(), now = Date.now();
   let page: Awaited<ReturnType<typeof browserPage>> | undefined;
   const errors: unknown[] = [];
   runner.onEvent((event, command) => { if (event === "control.command") void runner.request("control.reply", { id: command.id, result: { events: [{ seq: 1, at: Date.now(), kind: "assistant", text: "Latest output" }], first: 1, next: 2 } }).catch(error => errors.push(error)); });
@@ -18,9 +18,9 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} room-
     await laptop.connect(); await workstation.connect(); await runner.connect(); await peer.connect();
     await laptop.request("control.worker", { machine: { id: laptopId, name: "Laptop", platform: "test", harnesses: ["omp"] } });
     await workstation.request("control.worker", { machine: { id: workstationId, name: "Workstation", platform: "test", harnesses: ["pi"] } });
-    await laptop.request("control.inventory", { agents: [false, true].map(archived => ({ id: randomUUID(), name: archived ? "saved-archive" : "saved-session", harness: "omp", machineId: laptopId, machineName: "Laptop", state: "stopped", online: false, createdAt: Date.now(), room: "", persistent: true, archived, canResume: true })) });
-    await runner.request("control.runner", { agent: { id: agentId, name: "build-agent", harness: "omp", machineId: laptopId, machineName: "Laptop", state: "busy", createdAt: Date.now(), room: "" } });
-    await workstation.request("control.discovered", { sessions: Array.from({ length: 25 }, (_, i) => ({ key: (i + 1).toString(16).padStart(64, "0"), name: `PI review ${i}`, harness: "pi", pid: process.pid, workspace: "project", createdAt: Date.now() })) });
+    await laptop.request("control.inventory", { agents: [false, true].map(archived => ({ id: randomUUID(), name: archived ? "saved-archive" : "saved-session", harness: "omp", machineId: laptopId, machineName: "Laptop", state: "stopped", online: false, createdAt: now - 1000, room: "", persistent: true, archived, canResume: true })) });
+    await runner.request("control.runner", { agent: { id: agentId, name: "build-agent", harness: "omp", machineId: laptopId, machineName: "Laptop", state: "busy", createdAt: now - 60000, room: "" } });
+    await workstation.request("control.discovered", { sessions: Array.from({ length: 25 }, (_, i) => ({ key: (i + 1).toString(16).padStart(64, "0"), name: `PI review ${i}`, harness: "pi", pid: process.pid, workspace: "project", createdAt: now - 30000 + i })) });
     const room = await peer.joinRoom("main-room");
     page = await browserPage(server, { mobile }); const p = page; await p.login(); await p.view(room.id, room.name); p.fill("#message", "Unsent room draft");
     await p.navigation(); await until(() => p.get("#agents-open").textContent?.includes("27") === true);
@@ -29,6 +29,7 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} room-
     assert.doesNotMatch(p.get("#room-menu").textContent!, /PI review|saved-session|build-agent/);
     await p.agents(); assert.equal(!!p.doc.querySelector("#navigation-dialog"), false);
     await until(() => p.doc.querySelectorAll("#agent-list [data-agent-id]").length === 27);
+    assert.deepEqual([...p.doc.querySelectorAll("#agent-list .agent-card-title strong")].map(row => row.textContent), ["saved-session", ...Array.from({ length: 25 }, (_, i) => `PI review ${24 - i}`), "build-agent"], "newest sessions come first regardless of name or online status");
     assert.equal(p.doc.title, "Agents \u2014 Sideband");
     assert.equal(p.get<HTMLDetailsElement>("#archived-agents").open, false);
     p.fill("#agents-search", "PI review 7"); await until(() => p.doc.querySelectorAll("#agent-list [data-agent-id]").length === 1);

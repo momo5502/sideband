@@ -59,7 +59,7 @@ export function AgentDirectory({ store, state, filters, setFilters }: { store: B
   const { search, machine, kind } = filters, query = search.trim().toLowerCase();
   const matches = state.control.agents.filter(agent => (!machine || agent.machineId === machine) && (kind === "all" || (kind === "external") === !!agent.external) &&
     `${agent.name} ${agent.machineName} ${agent.harness} ${agent.folder ?? agent.external?.workspace ?? repositoryName(agent.repository)} ${agent.room ?? ""} ${agentStatus(agent)}`.toLowerCase().includes(query));
-  const sorted = (agents: ManagedAgent[]) => agents.sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || a.id.localeCompare(b.id));
+  const sorted = (agents: ManagedAgent[]) => agents.sort((a, b) => b.createdAt - a.createdAt || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || a.id.localeCompare(b.id));
   const agents = sorted(matches.filter(agent => !agent.archived)), archived = sorted(matches.filter(agent => agent.archived));
   const machines = [...new Map([...state.control.machines.map(value => [value.id, value.name] as const), ...state.control.agents.map(value => [value.machineId, value.machineName] as const)]).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const rows = (values: ManagedAgent[]) => values.map(agent => <button key={agent.id} type="button" data-agent-id={agent.id} className="agent-card" onClick={() => { void store.selectAgent(agent.id).catch(() => {}); }} aria-label={`${agent.name}, ${agentStatus(agent)}, ${agent.machineName}`}>
