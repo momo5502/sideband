@@ -130,9 +130,10 @@ cache. Running reviewer pairs must be stopped before a build.
 The image is tagged `sideband-reviewer:sideband-VERSION`, labeled
 `io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5`,
 then pinned by immutable digest at first launch. A saved pair keeps a compatible
-IDA image digest. When a saved pre-IDA image is resumed, Sideband validates the
-old container's isolation, replaces only that container with the current IDA
-image, and preserves all three named volumes and native sessions.
+IDA image digest. When a saved pre-IDA pair is explicitly resumed or recovered
+after a controller restart, Sideband validates the old container's isolation,
+replaces only that stopped container with the current IDA image, and preserves
+all three named volumes and native sessions.
 
 ## Verification
 

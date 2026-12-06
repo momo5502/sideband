@@ -11,10 +11,16 @@ import { REQUEST_TIMEOUT_MS, STARTUP_TIMEOUT_MS } from "./timeouts.js";
 export const reviewContainer = (pairId:string) => `sideband-review-${pairId}`;
 export const reviewVolumes = (pairId:string) => ["work","state","analysis"].map(kind=>`${reviewContainer(pairId)}-${kind}`);
 export function dockerCommand(args:string[],signal?:AbortSignal):Promise<string>{return new Promise((resolve,reject)=>execFile("docker",args,{windowsHide:true,timeout:REQUEST_TIMEOUT_MS,maxBuffer:1024*1024,signal},(error,stdout,stderr)=>error?reject(new Error(`Docker ${args[0]} failed: ${String(stderr).slice(0,512)||"check that the Linux engine is running."}`)):resolve(stdout)));}
-export async function inspectReviewImage(image:string,signal?:AbortSignal,command=dockerCommand,expectedAnalysis?:string):Promise<string>{
+type ReviewImageInfo={id:string;analysis?:string};
+async function reviewImageInfo(image:string,signal:AbortSignal|undefined,command:typeof dockerCommand):Promise<ReviewImageInfo>{
   const [info]=JSON.parse(await command(["image","inspect",image],signal));
-  if(info?.Os!=="linux"||info?.Config?.Labels?.["io.sideband.reviewer.protocol"]!=="2"||expectedAnalysis&&info?.Config?.Labels?.["io.sideband.reviewer.analysis"]!==expectedAnalysis||!/^sha256:[a-f0-9]{64}$/.test(info?.Id))throw new Error("Build the current Sideband reviewer image before launching Docker reviews.");
-  return info.Id;
+  if(info?.Os!=="linux"||info?.Config?.Labels?.["io.sideband.reviewer.protocol"]!=="2"||!/^sha256:[a-f0-9]{64}$/.test(info?.Id))throw new Error("Build the current Sideband reviewer image before launching Docker reviews.");
+  return{id:info.Id,analysis:info.Config.Labels["io.sideband.reviewer.analysis"]};
+}
+export async function inspectReviewImage(image:string,signal?:AbortSignal,command=dockerCommand,expectedAnalysis?:string):Promise<string>{
+  const info=await reviewImageInfo(image,signal,command);
+  if(expectedAnalysis&&info.analysis!==expectedAnalysis)throw new Error("Build the current Sideband reviewer image before launching Docker reviews.");
+  return info.id;
 }
 export async function reviewStorageExists(pairId:string):Promise<boolean>{try{await dockerCommand(["volume","inspect",...reviewVolumes(pairId)]);return true;}catch{return false;}}
 export function boundedRoomToolResult(name:string,result:unknown):unknown{
@@ -51,7 +57,12 @@ export class DockerReviewSession {
   private async ensure():Promise<void>{
     const memory=await dockerMemory(this.backend.command),requested=this.profile.memoryMiB;
     if(requested>memory.limitMiB)throw new Error(`This profile requests ${requested} MiB, but Docker has ${memory.totalMiB} MiB total and a ${memory.limitMiB} MiB safe reviewer ceiling. Lower the profile memory or increase Docker Desktop memory.`);
-    if(this.imageId){try{await inspectReviewImage(this.imageId,undefined,this.backend.command,"ida-9.5");}catch{this.legacyImageId=this.imageId;this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,"ida-9.5");this.migratingLegacyImage=true;}}
+    if(this.imageId){
+      let pinned:ReviewImageInfo|undefined;
+      try{pinned=await reviewImageInfo(this.imageId,undefined,this.backend.command);}
+      catch(error){if(!/No such (?:image|object)/i.test(error instanceof Error?error.message:String(error)))throw error;}
+      if(!pinned||pinned.analysis!=="ida-9.5"){this.legacyImageId=this.imageId;this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,"ida-9.5");this.migratingLegacyImage=true;}
+    }
     else{this.imageId=await inspectReviewImage(this.profile.image,undefined,this.backend.command,"ida-9.5");await this.rememberImage(this.imageId);}
     const volumes=reviewVolumes(this.pairId);
     for(const volume of volumes){

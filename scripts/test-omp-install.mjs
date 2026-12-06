@@ -85,7 +85,7 @@ export default function(api) {
     console.log(JSON.stringify({ type: "sideband_smoke", tools: names.length }));
   });
 }`);
-  child = spawn(executable, ["--mode", "rpc", "--model", "sideband-smoke/smoke", "--no-ui", "--no-session", "--no-skills", "--no-rules", "--no-title", "--no-lsp", "-e", join(pkg,"dist","sideband-omp.cjs"), "-e", probe],
+  child = spawn(executable, ["--mode", "rpc", "--model", "sideband-smoke/smoke", "--no-ui", "--no-session", "--no-skills", "--no-rules", "--no-title", "--no-lsp", "-e", probe],
     { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = ""; child.stderr.setEncoding("utf8"); child.stderr.on("data", chunk => { stderr = (stderr + chunk).slice(-4000); });
   await new Promise((resolve, reject) => {
@@ -131,7 +131,7 @@ export default function(api) {
       }
     });
   });
-  console.log("Real OMP: isolated plugin install and explicit load, native tools, model tool dispatch, signed room join, idle push wake, compact context and explicit reply passed (offline model fixture).");
+  console.log("Real OMP: isolated plugin auto-discovery, native tools, model tool dispatch, signed room join, idle push wake, compact context and explicit reply passed (offline model fixture).");
 } finally {
   clearTimeout(timer);
   if (child && child.exitCode === null && child.signalCode === null) {

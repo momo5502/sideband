@@ -81,3 +81,14 @@ test("legacy image migration refuses to remove a running saved container",async(
  await assert.rejects(session.start(),/stopped saved pair/);
  assert.ok(!calls.some(args=>args[0]==="rm"||args[0]==="create"));
 });
+
+test("legacy image migration rethrows transient image inspection failures",async()=>{
+ const pair=randomUUID(),machine=randomUUID(),oldId=`sha256:${"b".repeat(64)}`,calls:string[][]=[];
+ const session=new DockerReviewSession(pair,machine,profile,"https://github.com/example/repo.git",randomUUID(),"",async()=>{throw new Error("must not repin");},oldId,{
+  attach:()=>{throw new Error("must not attach");},
+  command:async args=>{calls.push(args);if(args[0]==="info")return String(4*1024**3);if(args[0]==="image")throw new Error("Docker image failed: context deadline exceeded");return"";}
+ });
+ await assert.rejects(session.start(),/context deadline exceeded/);
+ assert.equal(calls.filter(args=>args[0]==="image").length,1);
+ assert.ok(!calls.some(args=>args[0]==="rm"||args[0]==="create"));
+});
