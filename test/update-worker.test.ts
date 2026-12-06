@@ -50,6 +50,9 @@ if(command==='npm') {
     await assert.rejects(web.request("control.updates.start", { command: "arbitrary" }), /Unexpected field/);
     await web.request("control.updates.check"); await web.request("control.updates.start");
     await wait(async () => serverStarted);
+    // Registration omits PI until the new server acknowledges its capability.
+    // The follow-up publication can arrive after the fleet sees the target build.
+    await wait(async () => (await web.request<ControlSnapshot>("control.list")).machines.some(machine => machine.id === original.id && machine.update?.plugins.length === 4));
     const machine = (await web.request<ControlSnapshot>("control.list")).machines[0]!;
     assert.equal(machine.id, original.id); assert.equal(machine.build?.commit, target); assert.equal(machine.build.version, "99.0.0");
     assert.equal(machine.update?.phase, "done"); assert.equal(machine.update.plugins.length, 4); assert.ok(machine.update.plugins.every(plugin => plugin.state === "skipped"));

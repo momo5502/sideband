@@ -162,7 +162,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true } } : { capabilities: { rename: true } }) };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -193,11 +193,11 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit"]);
+      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards"]);
       if (!Object.values(args).length || Object.entries(args).some(([key,value]) => key!=="dockerReviews"&&value !== true)) throw new Error("Invalid capability.");
       if (args.rename) peer.rename = true;
       if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
-        if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;
+        if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;if(args.reviewWildcards)machine.reviewWildcards=true;
         if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label","ready"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||v.ready!==undefined&&typeof v.ready!=="boolean")throw new Error("Invalid Docker profile ID or readiness.");return{id:v.id,label:text(v.label,"Docker profile label",100),...(v.ready!==undefined?{ready:v.ready as boolean}:{})};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
         await this.save("machine", peer.id, machine); }
       this.changed(); return {};
@@ -274,6 +274,7 @@ export class OrchestrationServer {
       if(!safe(socket)||!safe(peer.socket))throw new Error("Profile credentials require HTTPS or a loopback connection on both hops.");
       if(typeof args.profileId!=="string"||!machine.dockerReviews?.some(profile=>profile.id===args.profileId))throw new Error("Unknown review profile.");
       if(args.patch!==undefined&&(!Number.isSafeInteger(args.version)||Number(args.version)<1))throw new Error("Reopen the profile before saving.");
+      if(!machine.reviewWildcards&&args.patch&&typeof args.patch==="object"&&Array.isArray((args.patch as {domains?:unknown}).domains)&&((args.patch as {domains:string[]}).domains).some(rule=>typeof rule==="string"&&rule.startsWith("*.")))throw new Error("Update this worker before using wildcard domains.");
       const result=parseReviewProfileSettings(await this.dispatch(peer,"review_profile_settings",{profileId:args.profileId,...(args.patch!==undefined?{patch:reviewProfilePatch(args.patch),version:args.version}:{})}));
       if(result.id!==args.profileId)throw new Error("Invalid profile response.");
       if(args.patch!==undefined){machine.dockerReviews.find(row=>row.id===result.id)!.label=result.label;await this.save("machine",machine.id,machine);this.changed();}return result;
@@ -284,7 +285,8 @@ export class OrchestrationServer {
       // Check real transport addresses, never forwarded headers. Both hops carry secrets.
       const safe=(ws:WebSocket)=>profileTransportSafe((ws as unknown as {_socket?:{encrypted?:boolean;remoteAddress?:string}})._socket);
       if(!safe(socket)||!safe(peer.socket))throw new Error("Profile credentials require HTTPS or a loopback connection on both hops.");
-      const input=reviewProfileInput(args.profile),result=fields(await this.dispatch(peer,"review_profile",input),["id","label","ready"]);
+      const input=reviewProfileInput(args.profile);if(!machine.reviewWildcards&&input.domains?.some(rule=>rule.startsWith("*.")))throw new Error("Update this worker before using wildcard domains.");
+      const result=fields(await this.dispatch(peer,"review_profile",input),["id","label","ready"]);
       if(typeof result.id!=="string"||!/^review-[a-f0-9-]{36}$/.test(result.id)||typeof result.ready!=="boolean")throw new Error("Invalid saved profile response.");
       const profile={id:result.id,label:text(result.label,"profile label",100),ready:result.ready};
       machine.dockerReviews=[...(machine.dockerReviews??[]).filter(row=>row.id!==profile.id),profile];

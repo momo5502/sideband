@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fields, text } from "./room-protocol.js";
-import { egressDomains } from "./docker-egress.js";
+import { egressDomains, egressHostAllowed } from "./docker-egress.js";
 import type { DockerReviewProfile } from "./orchestration-protocol.js";
 import { stateDirectory } from "./room-profiles.js";
 
@@ -27,7 +27,7 @@ export function dockerProfile(input: unknown): LocalDockerProfile {
 }
 export function reviewRepository(repository:string,profile:LocalDockerProfile):string{
   const url=new URL(repository);
-  if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.port&&url.port!=="443"||/\s/.test(repository)||!profile.domains.includes(url.hostname))throw new Error("Use an HTTPS repository on a profile's allowed hostname, without credentials, query strings or a custom port.");
+  if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||url.port&&url.port!=="443"||/\s/.test(repository)||!egressHostAllowed(url.hostname,profile.domains))throw new Error("Use an HTTPS repository on a profile's allowed hostname, without credentials, query strings or a custom port.");
   return url.href;
 }
 /** Local administrator configuration. No secret values or filesystem paths are advertised. */

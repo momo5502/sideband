@@ -293,17 +293,32 @@ machines, launch agents or call administration methods. This backend therefore
 does not need to put even a scoped Sideband credential inside the container.
 
 HTTPS travels through a loopback CONNECT proxy over Docker's attached stdio. The
-host permits only exact configured public hostnames on port 443, checks all DNS
+host permits configured exact hostnames or leading wildcard rules on port 443, checks all DNS
 results, connects to the checked address, and requires matching TLS SNI (no ECH).
 TLS is not terminated or decrypted. Defaults allow Anthropic, OpenAI authentication/
 inference, GitHub and Microsoft's symbol service. A `domains` array in the profile
-**replaces** those defaults; wildcards, IP literals and private addresses are rejected.
+**replaces** those defaults. Exact names and leading wildcards such as
+`*.microsoft.com` or `*.windows.net` are accepted (case-insensitive). A wildcard
+matches one or more subdomain labels, including nested names like
+`symbols.blob.core.windows.net`, but not the base name `windows.net`; add that
+separately if needed. Bare `*`, partial/multiple wildcards, IP literals and private
+addresses remain rejected. Wildcards permit every subdomain under that suffix.
+Broad cloud rules such as `*.windows.net` also include customer-owned Azure
+[storage endpoints](https://learn.microsoft.com/en-us/azure/storage/common/storage-account-overview#standard-endpoints).
+Edit domains through the profile editor; existing pairs need one archive/resume
+after updating to v0.37 to load the new host matcher. No image rebuild is needed
+for a saved pair. Workers without wildcard support must be updated before saving
+wildcard rules from the panel.
+Each reviewer's startup output shows the host proxy's loaded domain list. Later
+profile edits apply on stop/resume; controllers started before v0.36 need an
+archive/resume once, since stopping a pair keeps its host controller alive.
 Connections, framing, buffering and request rates are bounded.
 
 Microsoft symbol downloads were verified to redirect from `msdl.microsoft.com` to
 `vsblobprodscussu5shard55.blob.core.windows.net`, which is included. Other files may
 use other shards. Those fail closed: inspect the public symbol URL's redirect on
-the trusted host and add the exact Microsoft destination to `domains`; don't open
+the trusted host and add the exact Microsoft destination (or an operator-chosen
+wildcard such as `*.blob.core.windows.net`) to `domains`; don't open
 all of Azure Blob storage. Keep every other required default host in that array.
 
 This limits destinations, not information disclosure through allowed services.

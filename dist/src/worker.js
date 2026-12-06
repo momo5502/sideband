@@ -35,6 +35,7 @@ export class Worker {
     reviewSetup = false;
     reviewProfileSupport = false;
     reviewProfileEdit = false;
+    reviewWildcards = false;
     profileEdits = Promise.resolve();
     reviewerBuild;
     reviewQuery;
@@ -86,6 +87,7 @@ export class Worker {
             this.reviewSetup = false;
             this.reviewProfileSupport = false;
             this.reviewProfileEdit = false;
+            this.reviewWildcards = false;
             const { dockerReviews: _reviews, ...baseMachine } = this.machine;
             let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
             try {
@@ -101,6 +103,7 @@ export class Worker {
                 this.reviewSetup = response.capabilities?.reviewSetup === true;
                 this.reviewProfileSupport = response.capabilities?.reviewProfiles === true;
                 this.reviewProfileEdit = response.capabilities?.reviewProfileEdit === true;
+                this.reviewWildcards = response.capabilities?.reviewWildcards === true;
             }
             catch (original) {
                 let error = original;
@@ -139,7 +142,7 @@ export class Worker {
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
             if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))

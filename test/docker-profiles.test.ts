@@ -11,8 +11,9 @@ test("Docker profiles keep secret values local and require explicit file paths a
     const config={id:"review",label:"Reviewers",image:"sideband-reviewer:local",claudeTokenFile:join(root,"claude-token"),ompAuthFile:join(root,"omp-auth")};
     const profile=dockerProfile(config);
     assert.equal(reviewRepository("https://github.com/example/repo.git",profile),"https://github.com/example/repo.git");
+    const wildcard=dockerProfile({...config,domains:["*.example.org"]});assert.equal(reviewRepository("https://repo.example.org/project.git",wildcard),"https://repo.example.org/project.git");assert.throws(()=>reviewRepository("https://example.org/project.git",wildcard));assert.throws(()=>reviewRepository("https://repo.example.org.attacker.test/project.git",wildcard));
     for(const url of ["http://github.com/repo","https://user:token@github.com/repo","https://github.com:444/repo","https://localhost/repo","https://github.com/repo#ref"])assert.throws(()=>reviewRepository(url,profile));
-    for(const input of [{...config,image:"--privileged"},{...config,domains:["*.example.org"]},{...config,claudeTokenFile:"relative"},{...config,cpus:0},{...config,memoryMiB:64},{...config,volumes:["/:/host"]}])assert.throws(()=>dockerProfile(input));
+    for(const input of [{...config,image:"--privileged"},{...config,domains:["*"]},{...config,claudeTokenFile:"relative"},{...config,cpus:0},{...config,memoryMiB:64},{...config,volumes:["/:/host"]}])assert.throws(()=>dockerProfile(input));
     await writeFile(config.claudeTokenFile,"fake-claude-token\n");await writeFile(config.ompAuthFile,'\uFEFF{"fake":"test-only"}');
     assert.deepEqual(await reviewSecrets(profile,"primary"),{claudeToken:"fake-claude-token",githubToken:undefined});
     assert.deepEqual(await reviewSecrets(profile,"secondary"),{ompAuth:'{"fake":"test-only"}',githubToken:undefined});

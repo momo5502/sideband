@@ -211,7 +211,7 @@ export class OrchestrationServer {
                     this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
             }
             this.changed();
-            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true, reviewSetup: true, reviewProfiles: true, reviewProfileEdit: true } } : { capabilities: { rename: true } }) };
+            return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true, reviewSetup: true, reviewProfiles: true, reviewProfileEdit: true, reviewWildcards: true } } : { capabilities: { rename: true } }) };
         }
         if (method === "control.room_credential") {
             const peer = this.peers.get(socket);
@@ -256,7 +256,7 @@ export class OrchestrationServer {
             const peer = this.peers.get(socket);
             if (browser || !peer)
                 throw new Error("Only a registered native peer can report features.");
-            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews", "reviewSetup", "reviewProfiles", "reviewProfileEdit"]);
+            const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews", "reviewSetup", "reviewProfiles", "reviewProfileEdit", "reviewWildcards"]);
             if (!Object.values(args).length || Object.entries(args).some(([key, value]) => key !== "dockerReviews" && value !== true))
                 throw new Error("Invalid capability.");
             if (args.rename)
@@ -275,6 +275,8 @@ export class OrchestrationServer {
                     machine.reviewProfiles = true;
                 if (args.reviewProfileEdit)
                     machine.reviewProfileEdit = true;
+                if (args.reviewWildcards)
+                    machine.reviewWildcards = true;
                 if (args.dockerReviews !== undefined) {
                     if (!Array.isArray(args.dockerReviews) || args.dockerReviews.length > 8)
                         throw new Error("Invalid Docker review profiles.");
@@ -419,6 +421,8 @@ export class OrchestrationServer {
                 throw new Error("Unknown review profile.");
             if (args.patch !== undefined && (!Number.isSafeInteger(args.version) || Number(args.version) < 1))
                 throw new Error("Reopen the profile before saving.");
+            if (!machine.reviewWildcards && args.patch && typeof args.patch === "object" && Array.isArray(args.patch.domains) && (args.patch.domains).some(rule => typeof rule === "string" && rule.startsWith("*.")))
+                throw new Error("Update this worker before using wildcard domains.");
             const result = parseReviewProfileSettings(await this.dispatch(peer, "review_profile_settings", { profileId: args.profileId, ...(args.patch !== undefined ? { patch: reviewProfilePatch(args.patch), version: args.version } : {}) }));
             if (result.id !== args.profileId)
                 throw new Error("Invalid profile response.");
@@ -437,7 +441,10 @@ export class OrchestrationServer {
             const safe = (ws) => profileTransportSafe(ws._socket);
             if (!safe(socket) || !safe(peer.socket))
                 throw new Error("Profile credentials require HTTPS or a loopback connection on both hops.");
-            const input = reviewProfileInput(args.profile), result = fields(await this.dispatch(peer, "review_profile", input), ["id", "label", "ready"]);
+            const input = reviewProfileInput(args.profile);
+            if (!machine.reviewWildcards && input.domains?.some(rule => rule.startsWith("*.")))
+                throw new Error("Update this worker before using wildcard domains.");
+            const result = fields(await this.dispatch(peer, "review_profile", input), ["id", "label", "ready"]);
             if (typeof result.id !== "string" || !/^review-[a-f0-9-]{36}$/.test(result.id) || typeof result.ready !== "boolean")
                 throw new Error("Invalid saved profile response.");
             const profile = { id: result.id, label: text(result.label, "profile label", 100), ready: result.ready };

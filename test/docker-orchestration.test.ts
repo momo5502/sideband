@@ -30,6 +30,8 @@ test("web launch assigns a Docker pair without host harnesses and coordinates bo
     await assert.rejects(worker.request("control.review_profile_settings",{machineId,profileId:"local"}),/authenticated web panel/);
     await assert.rejects(web.request("control.review_profile_settings",{machineId,profileId:"local"}),/profile editing support/);
     await worker.request("control.features",{reviewProfileEdit:true});
+    await assert.rejects(web.request("control.review_profile_settings",{machineId,profileId:"local",version:1,patch:{domains:["*.microsoft.com"]}}),/Update this worker/);
+    await worker.request("control.features",{reviewWildcards:true});
     await assert.rejects(web.request("control.review_profile_settings",{machineId,profileId:"local",version:1,patch:{claudeTokenFile:"/private/key"}}),/Unexpected/);
     await assert.rejects(web.request("control.review_profile",{machineId,profile:{}}),/profile creation support/);
     await worker.request("control.features",{reviewProfiles:true});

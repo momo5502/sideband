@@ -43,6 +43,7 @@ export class Worker {
   private reviewSetup=false;
   private reviewProfileSupport=false;
   private reviewProfileEdit=false;
+  private reviewWildcards=false;
   private profileEdits=Promise.resolve();
   private reviewerBuild?:ReviewerBuild;
   private reviewQuery?:{id:string;task:Promise<import("./orchestration-protocol.js").ModelCatalog>};
@@ -84,10 +85,10 @@ export class Worker {
       this.discoverySupport = false;
       this.discoveryControl = false;
       this.roomCredentialSupport = false;
-      this.dockerSupport = false;this.reviewSetup=false;this.reviewProfileSupport=false;this.reviewProfileEdit=false;
+      this.dockerSupport = false;this.reviewSetup=false;this.reviewProfileSupport=false;this.reviewProfileEdit=false;this.reviewWildcards=false;
       const {dockerReviews:_reviews,...baseMachine}=this.machine;
       let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
-      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean;reviewProfileEdit?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true;this.reviewProfileEdit=response.capabilities?.reviewProfileEdit===true; }
+      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean;reviewProfileEdit?:boolean;reviewWildcards?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true;this.reviewProfileEdit=response.capabilities?.reviewProfileEdit===true;this.reviewWildcards=response.capabilities?.reviewWildcards===true; }
       catch (original) {
         let error = original;
         if (error instanceof RoomError && /Invalid harness list/.test(error.message)) {
@@ -109,7 +110,7 @@ export class Worker {
       this.discover();
       // Optional capabilities are never sent to an older server or awaited by registration.
       if (this.modelSupport) for (const harness of this.machine.harnesses.filter(name => name !== "pi") as HarnessName[]) void this.refreshModels(harness).catch(() => {});
-      if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport) void this.client.request("control.features", { ...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}),...(this.reviewProfileEdit?{reviewProfileEdit:true}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+      if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport) void this.client.request("control.features", { ...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}),...(this.reviewProfileEdit?{reviewProfileEdit:true}:{}),...(this.reviewWildcards?{reviewWildcards:true}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
         if (this.piSupport && this.machine.update) await this.client.request("control.worker_update", { update: this.wireUpdate() });
         if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi")) await this.refreshModels("pi");
       }).catch(() => {});

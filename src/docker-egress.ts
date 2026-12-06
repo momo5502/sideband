@@ -14,8 +14,19 @@ export function publicAddress(address: string): boolean {
   return family === 4 ? !blocked.check(address,"ipv4") : family === 6 && global6.check(address,"ipv6") && !blocked.check(address,"ipv6");
 }
 export function egressDomains(input: unknown): string[] {
-  if (!Array.isArray(input) || !input.length || input.length > 32 || input.some(host => typeof host !== "string" || host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(host) || isIP(host))) throw new Error("Use explicit public HTTPS hostnames for Docker egress; no wildcards or IP addresses.");
-  return [...new Set(input)];
+  if (!Array.isArray(input) || !input.length || input.length > 32) throw new Error("Use 1–32 HTTPS hostnames or leading *.domain rules; no bare *, IP addresses or URLs.");
+  const rules=input.map(value=>{
+    if(typeof value!=="string"||value.length>253||/[^\x21-\x7e]/.test(value))throw new Error("Invalid HTTPS domain rule.");
+    const rule=value.toLowerCase(),host=rule.startsWith("*.")?rule.slice(2):rule;
+    if(!dnsHostname(host))throw new Error("Use HTTPS hostnames or leading *.domain rules; no bare *, IP addresses or URLs.");
+    return rule;
+  });return [...new Set(rules)];
+}
+function dnsHostname(host:string):boolean{return host.length<=253&&host.includes(".")&&!/[^a-z0-9.-]/.test(host)&&!isIP(host)&&host.split(".").every(label=>label.length>0&&label.length<=63&&!label.startsWith("-")&&!label.endsWith("-"));}
+/** A wildcard matches one or more complete subdomain labels, never the base name. */
+export function egressHostAllowed(host:string,rules:readonly string[]):boolean{
+  if(/[^\x21-\x7e]/.test(host))return false;host=host.toLowerCase();if(!dnsHostname(host))return false;
+  return rules.some(rule=>rule.startsWith("*.")?host.endsWith(rule.slice(1)):host===rule);
 }
 function data(packet: any): Buffer | undefined {
   if (typeof packet.data !== "string" || packet.data.length > 48 * 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(packet.data)) return;
@@ -69,20 +80,21 @@ export class DockerEgress {
   private stopped = false;
   private window = Date.now(); private count = 0;
   constructor(private readonly domains: string[], private readonly send: Send,
-    private readonly dial?: (host: string) => Promise<Socket>) { egressDomains(domains); }
+    private readonly dial?: (host: string) => Promise<Socket>) { this.domains=egressDomains(domains); }
   async receive(packet: any): Promise<void> {
     if (this.stopped || !idOk(packet.id)) return;
     const id = packet.id;
     if(packet.type==="net.close"&&this.opening.has(id)){this.cancelled.add(id);this.connecting.get(id)?.destroy();return;}
     if (packet.type === "net.open") {
       if (Date.now() - this.window > 60000) { this.window = Date.now(); this.count = 0; }
-      if (this.sockets.has(id) || this.opening.has(id) || this.sockets.size + this.opening.size >= 24 || ++this.count > 120 || typeof packet.host !== "string" || !this.domains.includes(packet.host)) { this.send({type:"net.error",id}); return; }
+      if (this.sockets.has(id) || this.opening.has(id) || this.sockets.size + this.opening.size >= 24 || ++this.count > 120 || typeof packet.host !== "string" || !egressHostAllowed(packet.host,this.domains)) { this.send({type:"net.error",id}); return; }
+      const host=packet.host.toLowerCase();
       this.opening.add(id);
       try {
         let socket: Socket;
-        if (this.dial) socket = await this.dial(packet.host);
+        if (this.dial) socket = await this.dial(host);
         else {
-          const addresses = await lookup(packet.host,{all:true});
+          const addresses = await lookup(host,{all:true});
           if (!addresses.length || addresses.some(entry => !publicAddress(entry.address))) throw new Error("Destination did not resolve exclusively to public addresses.");
           if(this.stopped||this.cancelled.has(id))return;
           const address = addresses[0]!;
@@ -92,7 +104,7 @@ export class DockerEgress {
         }
         if (this.stopped||this.cancelled.has(id)) { socket.destroy(); return; }
         this.sockets.set(id,socket);
-        this.hellos.set(id,{host:packet.host,buffer:Buffer.alloc(0),verified:false});
+        this.hellos.set(id,{host,buffer:Buffer.alloc(0),verified:false});
         stream(socket,id,this.send,()=>{this.sockets.delete(id);this.hellos.delete(id);});
         socket.setTimeout(120000,()=>socket.destroy());
         this.send({type:"net.ready",id});
@@ -126,13 +138,13 @@ export class ContainerProxy {
   constructor(private readonly send: Send) {
     this.server=createServer({maxHeaderSize:8192},(_request,response)=>{response.writeHead(403);response.end("HTTPS CONNECT only");});
     this.server.on("connect",(request,socket,head)=>{
-      const match=/^([a-z0-9.-]+):443$/.exec(request.url??"");
+      const match=/^([a-z0-9.-]+):443$/i.exec(request.url??"");
       if(!match || this.sockets.size+this.pending.size>=24) {socket.destroy();return;}
       const id=randomUUID();socket.pause();this.pending.set(id,{socket:socket as Socket,head});
       socket.once("close",()=>{this.pending.delete(id);this.send({type:"net.close",id});});
       socket.on("error",()=>socket.destroy());
       (socket as Socket).setTimeout(120000,()=>socket.destroy());
-      this.send({type:"net.open",id,host:match[1]});
+      this.send({type:"net.open",id,host:match[1]!.toLowerCase()});
     });
   }
   async start(): Promise<number> { await new Promise<void>((resolve,reject)=>{this.server.once("error",reject);this.server.listen(0,"127.0.0.1",()=>resolve());});return (this.server.address() as {port:number}).port; }

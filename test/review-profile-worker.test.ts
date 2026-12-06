@@ -18,14 +18,15 @@ test("worker accepts a panel-created profile immediately and advertises it after
  const list=()=>web.request<ControlSnapshot>("control.list");
  const until=async(check:()=>Promise<boolean>)=>{const end=Date.now()+testTimeout(15000);while(!await check()){if(Date.now()>end)throw new Error("Profile inventory did not settle.");await new Promise(r=>setTimeout(r,20));}};
  try{
-  await web.connect();await start();await until(async()=>(await list()).machines.some(row=>row.reviewProfileEdit===true));const machineId=worker!.machine.id;
+  await web.connect();await start();await until(async()=>(await list()).machines.some(row=>row.reviewWildcards===true));const machineId=worker!.machine.id;
   const profile=await web.request<DockerReviewProfile>("control.review_profile",{machineId,profile:{label:"Synthetic profile",claudeToken:"fake-claude-test-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"fake-access",refresh:"fake-refresh",expires:1}}]})}});
   assert.deepEqual(Object.keys(profile).sort(),["id","label","ready"]);assert.equal(profile.label,"Synthetic profile");assert.equal(typeof profile.ready,"boolean");
   assert.ok((await list()).machines[0]!.dockerReviews?.some(row=>row.id===profile.id));
   const settings=await web.request<any>("control.review_profile_settings",{machineId,profileId:profile.id});assert.equal(settings.editable,true);assert.equal(settings.secrets.primaryGithubToken,false);
-  const edits=await Promise.allSettled(["first","second"].map(label=>web.request<any>("control.review_profile_settings",{machineId,profileId:profile.id,version:1,patch:{label,primaryGithubToken:`fake-${label}-github`}})));
+  const edits=await Promise.allSettled(["first","second"].map(label=>web.request<any>("control.review_profile_settings",{machineId,profileId:profile.id,version:1,patch:{label,primaryGithubToken:`fake-${label}-github`,domains:["github.com","*.microsoft.com","*.windows.net"]}})));
   assert.equal(edits.filter(result=>result.status==="fulfilled").length,1);assert.equal(edits.filter(result=>result.status==="rejected").length,1);
   const edited=await web.request<any>("control.review_profile_settings",{machineId,profileId:profile.id});assert.equal(edited.version,2);assert.equal(edited.secrets.primaryGithubToken,true);assert.ok(!JSON.stringify(edited).includes("fake-"));
+  assert.deepEqual(edited.domains,["github.com","*.microsoft.com","*.windows.net"]);
   await worker!.close();await start();await until(async()=>(await list()).machines.some(row=>row.online&&row.reviewProfiles&&row.dockerReviews?.some(p=>p.id===profile.id)));
   const snapshot=JSON.stringify(await list());for(const secret of ["fake-claude","fake-access","fake-refresh","review-profile-secrets","claudeTokenFile"])assert.ok(!snapshot.includes(secret));
   const status=await web.request<{phase:string}>("control.review_build",{machineId,profile:profile.id,action:"status"});assert.equal(status.phase,"idle");
