@@ -57,12 +57,12 @@ export class ReviewerBuild{
  protected async run(args:string[]):Promise<string>{
   const signal=this.abort!.signal;signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
-   let output="";const child=spawn("docker",args,{windowsHide:true,stdio:["ignore","pipe","pipe"],detached:process.platform!=="win32"});
-   const abort=()=>terminateTree(child),timer=setTimeout(abort,45*60*1000);signal.addEventListener("abort",abort,{once:true});
+   let output="",timedOut=false;const child=spawn("docker",args,{windowsHide:true,stdio:["ignore","pipe","pipe"],detached:process.platform!=="win32"});
+   const abort=()=>terminateTree(child),timer=setTimeout(()=>{timedOut=true;abort();},2*60*60*1000);signal.addEventListener("abort",abort,{once:true});
    const data=(chunk:Buffer)=>{const text=chunk.toString("utf8");output=(output+text).slice(-1024*1024);this.append(text);};child.stdout.on("data",data);child.stderr.on("data",data);
    const cleanup=()=>{clearTimeout(timer);signal.removeEventListener("abort",abort);};
    child.once("error",()=>{cleanup();reject(new Error("Docker could not start. Check the Linux engine and buildx installation."));});
-   child.once("close",code=>{cleanup();code===0&&!signal.aborted?resolve(output):reject(new Error("Reviewer image build failed. See the build log."));});
+   child.once("close",code=>{cleanup();code===0&&!signal.aborted?resolve(output):reject(new Error(timedOut?"Reviewer image build exceeded the two-hour safety limit; cache and existing images were preserved.":"Reviewer image build failed. See the build log."));});
   });
  }
  private async build(profile:LocalDockerProfile){
