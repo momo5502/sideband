@@ -1,4 +1,4 @@
-import { rm, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, rm, readFile, readdir, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
@@ -66,6 +66,8 @@ if (result.status !== 0) process.exit(result.status ?? 1);
 const bundled = await build({ absWorkingDir: root, entryPoints: ["src/cli.ts"], outfile: "dist/sideband.cjs",
   bundle: true, platform: "node", format: "cjs", target: "node22", minify: true,
   legalComments: "none", metafile: true, define: { "process.env.WS_NO_BUFFER_UTIL": '"1"', "process.env.WS_NO_UTF_8_VALIDATE": '"1"' } });
+// This bundle is loaded through Node, not exposed as a package bin. Keep its mode reproducible across platforms.
+await chmod(join(output,"sideband.cjs"),0o644);
 const omp = await build({ absWorkingDir: root, entryPoints: ["src/omp-extension.ts"], outfile: "dist/sideband-omp.cjs",
   bundle: true, platform: "node", format: "cjs", target: "node22", minify: true,
   footer: { js: "module.exports = module.exports.default;" },
