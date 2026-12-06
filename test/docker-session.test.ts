@@ -8,6 +8,7 @@ import {dockerMemoryBudget} from "../src/docker-memory.js";
 import {testTimeout} from "./waits.js";
 
 const profile=dockerProfile({id:"test",image:"test:local",claudeTokenFile:resolve("fake-token"),ompAuthFile:resolve("fake-export"),idaInstallerFile:resolve("ida-pro_95_x64linux.run"),idaLicenseFile:resolve("fake.hexlic"),memoryMiB:2048});
+const savedContainer=(pair:string,machine:string,image:string,volumes:string[],running=false)=>({Image:image,Config:{User:"1000:1000",Labels:{"sideband.pair":pair,"sideband.machine":machine}},State:{Running:running},HostConfig:{NetworkMode:"none",Privileged:false,ReadonlyRootfs:true,CapDrop:["ALL"],CapAdd:[],SecurityOpt:["no-new-privileges"],PidMode:"",UTSMode:"",IpcMode:"private",Devices:[],DeviceRequests:[],Binds:[],PortBindings:{},Memory:profile.memoryMiB*1024**2,NanoCpus:profile.cpus*1e9},Mounts:volumes.map((Name,index)=>({Name,Type:"volume",Driver:"local",Destination:["/workspace","/state","/analysis"][index]}))});
 const deferred=()=>{let finish!:()=>void;const promise=new Promise<void>(resolve=>{finish=resolve;});return{promise,finish};};
 test("large room history retains complete recent messages within the container frame budget",()=>{
  const history=Array.from({length:50},(_,index)=>({id:String(index),text:"あ".repeat(8000),signature:`signature-${index}`}));
@@ -40,4 +41,43 @@ test("another stop cancels a resume waiting for its previous shutdown",{timeout:
   attach:()=>{attached++;throw new Error("Unexpected attach");},command:async args=>{if(args[0]==="stop"){stopping.finish();await release.promise;}else images++;return"";}
  });
  const before=session.stop();await stopping.promise;const failed=assert.rejects(session.start(),/cancelled/);const after=session.stop();release.finish();await Promise.all([before,after,failed]);assert.equal(images,0);assert.equal(attached,0);
+});
+
+test("legacy saved pairs replace only the container image and leave the old pin on startup failure",async()=>{
+ const pair=randomUUID(),machine=randomUUID(),oldId=`sha256:${"b".repeat(64)}`,currentId=`sha256:${"a".repeat(64)}`,volumes=["work","state","analysis"].map(kind=>`sideband-review-${pair}-${kind}`);
+ const calls:string[][]=[];let remembered="",migrated=false;
+ const session=new DockerReviewSession(pair,machine,profile,"https://github.com/example/repo.git",randomUUID(),"",async(image,isMigration)=>{remembered=image;migrated=!!isMigration;},oldId,{
+  attach:()=>{throw new Error("migration complete");},
+  command:async args=>{
+   calls.push(args);
+   if(args[0]==="info")return String(4*1024**3);
+   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ghidra-11.3.2":"ida-9.5";return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
+   if(args[0]==="volume")return JSON.stringify([{Labels:{"sideband.pair":pair,"sideband.machine":machine}}]);
+   if(args[0]==="container")return JSON.stringify([savedContainer(pair,machine,oldId,volumes)]);
+   return"";
+  }
+ });
+ await assert.rejects(session.start(),/migration complete/);
+ assert.equal(remembered,"");
+ assert.ok(calls.some(args=>args[0]==="rm"&&args[1]===`sideband-review-${pair}`));
+ assert.ok(calls.some(args=>args[0]==="create"&&args.includes(currentId)));
+ assert.ok(!calls.some(args=>args[0]==="volume"&&args[1]==="rm"));
+ assert.equal(migrated,false);
+});
+
+test("legacy image migration refuses to remove a running saved container",async()=>{
+ const pair=randomUUID(),machine=randomUUID(),oldId=`sha256:${"b".repeat(64)}`,currentId=`sha256:${"a".repeat(64)}`,volumes=["work","state","analysis"].map(kind=>`sideband-review-${pair}-${kind}`),calls:string[][]=[];
+ const session=new DockerReviewSession(pair,machine,profile,"https://github.com/example/repo.git",randomUUID(),"",async()=>{throw new Error("must not repin");},oldId,{
+  attach:()=>{throw new Error("must not attach");},
+  command:async args=>{
+   calls.push(args);
+   if(args[0]==="info")return String(4*1024**3);
+   if(args[0]==="image"){const id=args[2]===oldId?oldId:currentId,analysis=id===oldId?"ghidra-11.3.2":"ida-9.5";return JSON.stringify([{Id:id,Os:"linux",Config:{Labels:{"io.sideband.reviewer.protocol":"2","io.sideband.reviewer.analysis":analysis}}}]);}
+   if(args[0]==="volume")return JSON.stringify([{Labels:{"sideband.pair":pair,"sideband.machine":machine}}]);
+   if(args[0]==="container")return JSON.stringify([savedContainer(pair,machine,oldId,volumes,true)]);
+   return"";
+  }
+ });
+ await assert.rejects(session.start(),/stopped saved pair/);
+ assert.ok(!calls.some(args=>args[0]==="rm"||args[0]==="create"));
 });

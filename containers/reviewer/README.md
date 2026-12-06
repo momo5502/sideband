@@ -56,9 +56,10 @@ values. Treat worker backups as secret.
 
 At container initialization, the host sends the license over the existing
 private controller wire. The container writes one copy into each reviewer's
-fresh `/tmp/sideband-home/AGENT_ID/.idapro` directory. `/tmp` is a new bounded
-tmpfs on every container start. The license is not stored in the image, named
-volumes, checkout or `/analysis`.
+fresh `/tmp/sideband-home/AGENT_ID/.idapro` directory, points `IDA_LICENSE` at
+that file, and accepts the EULA only in the same fresh `IDAUSR`. `/tmp` is a new
+bounded tmpfs on every container start. The license is not stored in the image,
+named volumes, checkout or `/analysis`.
 
 Both reviewers run as the same UID and can read each other's runtime credentials,
 including the IDA license. Model and GitHub requests can exfiltrate data through
@@ -128,8 +129,10 @@ cache. Running reviewer pairs must be stopped before a build.
 
 The image is tagged `sideband-reviewer:sideband-VERSION`, labeled
 `io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5`,
-then pinned by immutable digest at first launch. Existing saved pairs keep their
-original digest. A new pair is required to adopt a rebuilt image.
+then pinned by immutable digest at first launch. A saved pair keeps a compatible
+IDA image digest. When a saved pre-IDA image is resumed, Sideband validates the
+old container's isolation, replaces only that container with the current IDA
+image, and preserves all three named volumes and native sessions.
 
 ## Verification
 
@@ -143,8 +146,8 @@ npm run test:reviewer-image
 `test:reviewer-image` builds the public, license-free target and checks harness
 RPC startup, build tools, read-only system files and network isolation. The local
 IDA build additionally checks the pinned IDA/MCP installation without a license.
-A licensed end-to-end smoke opens the synthetic PE fixture only after the runtime
-license is supplied.
+A licensed end-to-end smoke opens a test binary supplied outside the image only
+after the runtime license is supplied.
 
 ## Isolation and remaining trust
 

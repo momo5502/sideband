@@ -1,14 +1,5 @@
 FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS base
 
-# Build a small PE/PDB pair for the offline smoke, without adding LLVM to the image.
-FROM base AS fixture
-RUN apt-get update && apt-get install -y --no-install-recommends clang lld \
-    && rm -rf /var/lib/apt/lists/*
-WORKDIR /fixture
-COPY containers/reviewer/analysis-fixture.c ./
-RUN clang --target=x86_64-pc-windows-msvc -g -gcodeview -O0 -c analysis-fixture.c -o fixture.obj \
-    && lld-link /entry:entry /subsystem:console /nodefaultlib /debug:full /pdb:fixture.pdb /out:fixture.exe fixture.obj
-
 FROM base AS reviewer
 
 RUN apt-get update \
@@ -30,7 +21,6 @@ COPY dist/sideband.cjs dist/sideband-omp.cjs dist/sideband-pi.cjs dist/THIRD_PAR
 COPY package.json /opt/sideband/
 COPY --chmod=0755 containers/reviewer/sideband containers/reviewer/entrypoint containers/reviewer/reviewer-askpass /usr/local/bin/
 COPY containers/reviewer/smoke.mjs containers/reviewer/claude-shell-smoke.mjs containers/reviewer/omp-schema.mjs containers/reviewer/versions.json /usr/local/share/sideband-reviewer/
-COPY --from=fixture /fixture/fixture.exe /fixture/fixture.pdb /usr/local/share/sideband-reviewer/fixtures/
 RUN node /usr/local/share/sideband-reviewer/omp-schema.mjs && mkdir -p /workspace /state /analysis && chown node:node /workspace /state /analysis
 LABEL io.sideband.reviewer.protocol="2" \
       io.sideband.reviewer.analysis="none"

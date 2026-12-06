@@ -22,10 +22,10 @@ async function download(name, url, expected) {
   return file;
 }
 try {
-  const secret = "/run/ida-installer";
-  if (await sha256(secret) !== versions.ida.installerSha256) throw new Error("The configured IDA installer does not match the pinned IDA 9.5 checksum.");
+  const installerSource = "/run/ida-installer";
+  if (await sha256(installerSource) !== versions.ida.installerSha256) throw new Error("The configured IDA installer does not match the pinned IDA 9.5 checksum.");
   const installer = join(temporary, "ida.run");
-  await copyFile(secret, installer); await chmod(installer, 0o700);
+  await copyFile(installerSource, installer); await chmod(installer, 0o700);
   execFileSync(installer, ["--mode", "unattended", "--unattendedmodeui", "none", "--prefix", "/opt/ida", "--activate_idalib", "1"], { stdio: "inherit", timeout: 20 * 60 * 1000 });
 
   const uv = await download("uv.tar.gz", versions.uv.url, versions.uv.sha256);

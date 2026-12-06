@@ -150,6 +150,7 @@ export class AgentRunner {
         if (this.events.length > 1000)
             this.events.shift();
     }
+    notice(text) { this.record("state", text); }
     state(state, error) {
         this.agent.state = state;
         this.agent.error = error === undefined ? undefined : errorText(error);

@@ -10,7 +10,7 @@ import {terminateTree} from "./process-tree.js";
 import type {LocalDockerProfile} from "./docker-profiles.js";
 
 export type ReviewBuild={phase:"idle"|"building"|"done"|"failed"|"cancelled";log:string;profile?:string;image?:string;error?:string};
-const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-ida.mjs","ida-smoke.mjs","analysis-fixture.c","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
+const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-ida.mjs","ida-smoke.mjs","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
 export async function reviewerPackage(entry:string):Promise<{root:string;version:string}>{
  let root=dirname(await realpath(entry));
  for(let i=0;i<6;i++){
@@ -49,7 +49,7 @@ export class ReviewerBuild{
  private append(text:string){this.state.log=(this.state.log+text).slice(-32768);}
  start(profile:LocalDockerProfile):ReviewBuild{
   if(this.task)throw new Error("A reviewer image build is already running on this worker.");
-  this.state={phase:"building",profile:profile.id,log:"Sizing the isolated builder from the Docker engine memory ceiling. Building the installed Sideband package with IDA supplied as a secret.\n"};this.abort=new AbortController();this.builderKnown=false;
+  this.state={phase:"building",profile:profile.id,log:"Sizing the isolated builder from the Docker engine memory ceiling. Building the installed Sideband package with IDA supplied through a verified one-file context.\n"};this.abort=new AbortController();this.builderKnown=false;
   let phase:ReviewBuild["phase"]="done";
   this.task=this.build(profile).catch(error=>{phase=this.abort?.signal.aborted?"cancelled":"failed";this.state.error=phase==="cancelled"?"Build cancelled; cache and existing images were preserved.":error instanceof Error?error.message:"Reviewer image build failed.";this.append(`${this.state.error}\n`);}).finally(async()=>{if(this.builderKnown)await this.command(["buildx","stop",this.name]).catch(()=>{});await this.settled().catch(()=>this.append("Could not clear the build marker; restart the worker before resuming reviews.\n"));this.state.phase=phase;this.task=undefined;});return this.state;
  }

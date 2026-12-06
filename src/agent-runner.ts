@@ -110,6 +110,7 @@ export class AgentRunner {
     const event = this.output.append(kind, text); this.events.push(event);
     if (this.events.length > 1000) this.events.shift();
   }
+  notice(text:string):void{this.record("state",text);}
   private state(state: ManagedAgent["state"], error?: unknown): void {
     this.agent.state = state; this.agent.error = error === undefined ? undefined : errorText(error);
     this.record("state", error ? `${state}: ${this.agent.error}` : state);

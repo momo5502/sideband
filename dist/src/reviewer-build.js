@@ -7,7 +7,7 @@ import { dirname, join, relative, isAbsolute } from "node:path";
 import { dockerCommand, inspectReviewImage } from "./docker-session.js";
 import { dockerMemory } from "./docker-memory.js";
 import { terminateTree } from "./process-tree.js";
-const assets = ["package.json", ...['sideband.cjs', 'sideband-omp.cjs', 'sideband-pi.cjs', 'THIRD_PARTY_NOTICES.txt'].map(file => `dist/${file}`), ...["Dockerfile", "Dockerfile.dockerignore", "install-harnesses.mjs", "install-ida.mjs", "ida-smoke.mjs", "analysis-fixture.c", "reviewer-askpass", "versions.json", "sideband", "entrypoint", "smoke.mjs", "omp-schema.mjs", "claude-shell-smoke.mjs"].map(file => `containers/reviewer/${file}`)];
+const assets = ["package.json", ...['sideband.cjs', 'sideband-omp.cjs', 'sideband-pi.cjs', 'THIRD_PARTY_NOTICES.txt'].map(file => `dist/${file}`), ...["Dockerfile", "Dockerfile.dockerignore", "install-harnesses.mjs", "install-ida.mjs", "ida-smoke.mjs", "reviewer-askpass", "versions.json", "sideband", "entrypoint", "smoke.mjs", "omp-schema.mjs", "claude-shell-smoke.mjs"].map(file => `containers/reviewer/${file}`)];
 export async function reviewerPackage(entry) {
     let root = dirname(await realpath(entry));
     for (let i = 0; i < 6; i++) {
@@ -102,7 +102,7 @@ export class ReviewerBuild {
     start(profile) {
         if (this.task)
             throw new Error("A reviewer image build is already running on this worker.");
-        this.state = { phase: "building", profile: profile.id, log: "Sizing the isolated builder from the Docker engine memory ceiling. Building the installed Sideband package with IDA supplied as a secret.\n" };
+        this.state = { phase: "building", profile: profile.id, log: "Sizing the isolated builder from the Docker engine memory ceiling. Building the installed Sideband package with IDA supplied through a verified one-file context.\n" };
         this.abort = new AbortController();
         this.builderKnown = false;
         let phase = "done";

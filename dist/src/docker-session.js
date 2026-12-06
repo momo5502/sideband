@@ -56,6 +56,8 @@ export class DockerReviewSession {
     starting;
     stopping;
     imageId;
+    legacyImageId;
+    migratingLegacyImage = false;
     storageCreated;
     constructor(pairId, machineId, profile, repository, primaryId, instructions, rememberImage, imageId, backend = { command: dockerCommand, attach: (name) => spawn("docker", ["start", "--attach", "--interactive", name], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) }) {
         this.pairId = pairId;
@@ -76,10 +78,19 @@ export class DockerReviewSession {
         const memory = await dockerMemory(this.backend.command), requested = this.profile.memoryMiB;
         if (requested > memory.limitMiB)
             throw new Error(`This profile requests ${requested} MiB, but Docker has ${memory.totalMiB} MiB total and a ${memory.limitMiB} MiB safe reviewer ceiling. Lower the profile memory or increase Docker Desktop memory.`);
-        const image = await inspectReviewImage(this.imageId ?? this.profile.image, undefined, this.backend.command, this.imageId ? undefined : "ida-9.5");
-        if (!this.imageId) {
-            this.imageId = image;
-            await this.rememberImage(image);
+        if (this.imageId) {
+            try {
+                await inspectReviewImage(this.imageId, undefined, this.backend.command, "ida-9.5");
+            }
+            catch {
+                this.legacyImageId = this.imageId;
+                this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, "ida-9.5");
+                this.migratingLegacyImage = true;
+            }
+        }
+        else {
+            this.imageId = await inspectReviewImage(this.profile.image, undefined, this.backend.command, "ida-9.5");
+            await this.rememberImage(this.imageId);
         }
         const volumes = reviewVolumes(this.pairId);
         for (const volume of volumes) {
@@ -106,18 +117,26 @@ export class DockerReviewSession {
         if (existing) {
             const config = existing.HostConfig;
             const mountTargets = ["/workspace", "/state", "/analysis"];
-            if (existing.Config?.Labels?.["sideband.pair"] !== this.pairId || existing.Config?.Labels?.["sideband.machine"] !== this.machineId || existing.Image !== this.imageId || config?.NetworkMode !== "none" || config?.Privileged || !config?.ReadonlyRootfs || !config?.CapDrop?.includes("ALL") || config?.CapAdd?.length || !config?.SecurityOpt?.includes("no-new-privileges") || config.SecurityOpt.length !== 1 || existing.Config?.User !== "1000:1000" || config.PidMode || config.UTSMode || config.IpcMode !== "private" || config.Devices?.length || config.DeviceRequests?.length || config.Binds?.length || Object.keys(config.PortBindings ?? {}).length || existing.Mounts?.length !== 3 || existing.Mounts?.some((mount) => mount.Type !== "volume" || mount.Driver !== "local" || !volumes.includes(mount.Name) || mount.Destination !== mountTargets[volumes.indexOf(mount.Name)]))
+            if (existing.Config?.Labels?.["sideband.pair"] !== this.pairId || existing.Config?.Labels?.["sideband.machine"] !== this.machineId || config?.NetworkMode !== "none" || config?.Privileged || !config?.ReadonlyRootfs || !config?.CapDrop?.includes("ALL") || config?.CapAdd?.length || !config?.SecurityOpt?.includes("no-new-privileges") || config.SecurityOpt.length !== 1 || existing.Config?.User !== "1000:1000" || config.PidMode || config.UTSMode || config.IpcMode !== "private" || config.Devices?.length || config.DeviceRequests?.length || config.Binds?.length || Object.keys(config.PortBindings ?? {}).length || existing.Mounts?.length !== 3 || existing.Mounts?.some((mount) => mount.Type !== "volume" || mount.Driver !== "local" || !volumes.includes(mount.Name) || mount.Destination !== mountTargets[volumes.indexOf(mount.Name)]))
                 throw new Error("Existing review container does not match its saved isolation settings.");
-            if (existing.State?.Running)
-                await this.backend.command(["stop", "--time", "30", name]);
-            // Enforce current operator limits only after validating identity, mounts and isolation.
-            if (config.Memory !== this.profile.memoryMiB * 1024 * 1024 || config.NanoCpus !== Math.round(this.profile.cpus * 1e9)) {
-                await this.backend.command(["update", "--memory", `${this.profile.memoryMiB}m`, "--memory-swap", `${this.profile.memoryMiB * 2}m`, "--cpus", String(this.profile.cpus), name]);
-                const [updated] = JSON.parse(await this.backend.command(["container", "inspect", name]));
-                if (updated?.HostConfig?.Memory !== this.profile.memoryMiB * 1024 * 1024 || updated.HostConfig.NanoCpus !== Math.round(this.profile.cpus * 1e9))
-                    throw new Error("Docker did not apply the review profile's resource limits.");
+            const allowImageReplacement = this.migratingLegacyImage;
+            if (existing.Image !== this.imageId) {
+                if (!allowImageReplacement || existing.Image !== this.legacyImageId || existing.State?.Running)
+                    throw new Error("Existing review container does not match the stopped saved pair selected for IDA migration.");
+                await this.backend.command(["rm", name]);
             }
-            return;
+            else {
+                if (existing.State?.Running)
+                    await this.backend.command(["stop", "--time", "30", name]);
+                // Enforce current operator limits only after validating identity, mounts and isolation.
+                if (config.Memory !== this.profile.memoryMiB * 1024 * 1024 || config.NanoCpus !== Math.round(this.profile.cpus * 1e9)) {
+                    await this.backend.command(["update", "--memory", `${this.profile.memoryMiB}m`, "--memory-swap", `${this.profile.memoryMiB * 2}m`, "--cpus", String(this.profile.cpus), name]);
+                    const [updated] = JSON.parse(await this.backend.command(["container", "inspect", name]));
+                    if (updated?.HostConfig?.Memory !== this.profile.memoryMiB * 1024 * 1024 || updated.HostConfig.NanoCpus !== Math.round(this.profile.cpus * 1e9))
+                        throw new Error("Docker did not apply the review profile's resource limits.");
+                }
+                return;
+            }
         }
         await this.backend.command(["create", "--interactive", "--name", name, "--label", `sideband.pair=${this.pairId}`, "--label", `sideband.machine=${this.machineId}`,
             "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000", "--pids-limit", "512",
@@ -159,6 +178,11 @@ export class DockerReviewSession {
             await ready;
             const [primary, idaLicense] = await Promise.all([reviewSecrets(this.profile, "primary"), reviewLicense(this.profile)]);
             await this.request("init", undefined, { repository: this.repository, primaryId: this.primaryId, githubToken: primary.githubToken, idaLicense }, STARTUP_TIMEOUT_MS);
+            if (this.migratingLegacyImage) {
+                await this.rememberImage(this.imageId, true);
+                this.migratingLegacyImage = false;
+                this.legacyImageId = undefined;
+            }
         }
         finally {
             clearTimeout(timer);
