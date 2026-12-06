@@ -135,7 +135,7 @@ Restart PI. Use `sideband login` in a separate terminal for remote credentials; 
 
 Room messages are batched at assistant-turn boundaries without changing steering settings. Managed PI ignores project-local `.pi` resources. Automatic reload needs a command context, available after a `/sideband` command; otherwise use `/sideband-reload` or `/reload`. Pinned packages stay pinned.
 
-Tested versions: OMP 18.18.8, PI 0.79.1, Codex 0.170.0, Claude Code 2.1.327.
+Tested versions: OMP 19.4.6, PI 0.79.1, Codex 0.170.0, Claude Code 2.1.327.
 
 </details>
 

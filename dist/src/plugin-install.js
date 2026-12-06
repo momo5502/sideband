@@ -62,7 +62,7 @@ export async function installHarnessPlugin(harness, run = runUpdateCommand, piDi
             catch (error) {
                 if (!(error instanceof Error) || !/Invalid package name:.*github:momo5502\/sideband#main/.test(error.message))
                     throw error;
-                throw new Error("This OMP installation rejected the Git plugin source. Update oh-my-pi (omp update, or your original installer), then rerun sideband install --harness omp. Git installation is tested with OMP 18.18.8.");
+                throw new Error("This OMP installation rejected the Git plugin source. Update oh-my-pi (omp update, or your original installer), then rerun sideband install --harness omp. Git installation is tested with OMP 19.4.6.");
             }
         }
         else {

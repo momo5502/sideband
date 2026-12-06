@@ -21,11 +21,10 @@
     "sha256": "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
   },
   "omp": {
-    "version": "18.18.8",
-    "build": "20261111-033204-679691a",
+    "version": "19.4.6",
     "sha256": {
-      "x64": "bfb7a85cceade6e5580fad59ff87570b4de50039b0428ed30339cf4286bd052f",
-      "arm64": "5e4de8d03d543414115480e03d6d232a43cacf25dcb9df8d8f93a44a8a0e7667"
+      "x64": "b3fa9e0b98a9471da58d82e08aada619e8a3f377c8403b40c9498bf3f6a87043",
+      "arm64": "cef0d72b5883b8753777cfc71ead0010dd94b1211281e8ffc733974cfaa34cf4"
     }
   }
 }

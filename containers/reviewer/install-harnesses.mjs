@@ -11,7 +11,7 @@ const directory = await mkdtemp(join(tmpdir(), "sideband-harness-build-"));
 try {
   for (const [name, url] of [
     ["claude", `https://downloads.claude.ai/claude-code-releases/${versions.claude.version}/linux-${process.arch}/claude`],
-    ["omp", `https://build.stencil.so/d/omp/${versions.omp.build}/omp-linux-${process.arch}`],
+    ["omp", `https://github.com/can1357/oh-my-pi/releases/download/v${versions.omp.version}/omp-linux-${process.arch}`],
   ]) {
     const expected = versions[name].sha256[process.arch];
     if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error(`Missing checksum for ${name}/${process.arch}.`);
