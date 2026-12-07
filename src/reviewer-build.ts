@@ -10,7 +10,7 @@ import {terminateTree} from "./process-tree.js";
 import type {LocalDockerProfile} from "./docker-profiles.js";
 
 export type ReviewBuild={phase:"idle"|"building"|"done"|"failed"|"cancelled";log:string;profile?:string;image?:string;error?:string};
-const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-ida.mjs","ida-smoke.mjs","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
+const assets=["package.json",...['sideband.cjs','sideband-omp.cjs','sideband-pi.cjs','THIRD_PARTY_NOTICES.txt'].map(file=>`dist/${file}`),...["Dockerfile","Dockerfile.dockerignore","install-harnesses.mjs","install-ida.mjs","ida-smoke.mjs","reviewer-uv","reviewer-askpass","versions.json","sideband","entrypoint","smoke.mjs","omp-schema.mjs","claude-shell-smoke.mjs"].map(file=>`containers/reviewer/${file}`)];
 export async function reviewerPackage(entry:string):Promise<{root:string;version:string}>{
  let root=dirname(await realpath(entry));
  for(let i=0;i<6;i++){

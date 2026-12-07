@@ -7,7 +7,7 @@ import { dirname, join, relative, isAbsolute } from "node:path";
 import { dockerCommand, inspectReviewImage, REVIEW_ANALYSIS } from "./docker-session.js";
 import { dockerMemory } from "./docker-memory.js";
 import { terminateTree } from "./process-tree.js";
-const assets = ["package.json", ...['sideband.cjs', 'sideband-omp.cjs', 'sideband-pi.cjs', 'THIRD_PARTY_NOTICES.txt'].map(file => `dist/${file}`), ...["Dockerfile", "Dockerfile.dockerignore", "install-harnesses.mjs", "install-ida.mjs", "ida-smoke.mjs", "reviewer-askpass", "versions.json", "sideband", "entrypoint", "smoke.mjs", "omp-schema.mjs", "claude-shell-smoke.mjs"].map(file => `containers/reviewer/${file}`)];
+const assets = ["package.json", ...['sideband.cjs', 'sideband-omp.cjs', 'sideband-pi.cjs', 'THIRD_PARTY_NOTICES.txt'].map(file => `dist/${file}`), ...["Dockerfile", "Dockerfile.dockerignore", "install-harnesses.mjs", "install-ida.mjs", "ida-smoke.mjs", "reviewer-uv", "reviewer-askpass", "versions.json", "sideband", "entrypoint", "smoke.mjs", "omp-schema.mjs", "claude-shell-smoke.mjs"].map(file => `containers/reviewer/${file}`)];
 export async function reviewerPackage(entry) {
     let root = dirname(await realpath(entry));
     for (let i = 0; i < 6; i++) {

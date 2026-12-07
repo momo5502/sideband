@@ -39,13 +39,13 @@ CMD ["bash"]
 
 FROM reviewer AS ida-reviewer
 USER root
-COPY containers/reviewer/install-ida.mjs containers/reviewer/ida-smoke.mjs /usr/local/share/sideband-reviewer/
+COPY containers/reviewer/install-ida.mjs containers/reviewer/ida-smoke.mjs containers/reviewer/reviewer-uv /usr/local/share/sideband-reviewer/
 RUN --mount=type=bind,from=ida-installer,source=ida-pro_95_x64linux.run,target=/run/ida-installer,ro \
     node /usr/local/share/sideband-reviewer/install-ida.mjs \
-    && node /usr/local/share/sideband-reviewer/ida-smoke.mjs \
-    && chown -R root:root /opt/ida /opt/ida-mcp /usr/local/bin/uv \
-    && chmod -R go-w /opt/ida /opt/ida-mcp
-LABEL io.sideband.reviewer.analysis="ida-9.5-nexus-1"
+    && chown -R root:root /opt/ida /opt/ida-mcp /usr/local/bin/uv /usr/local/bin/uv-real \
+    && chmod -R go-w /opt/ida /opt/ida-mcp /usr/local/bin/uv /usr/local/bin/uv-real \
+    && node /usr/local/share/sideband-reviewer/ida-smoke.mjs
+LABEL io.sideband.reviewer.analysis="ida-9.5-nexus-2"
 ENV IDADIR=/opt/ida \
     IDAPYTHON_VENV_EXECUTABLE=/opt/ida-mcp/.venv/bin/python \
     IDA_NEXUS_IDALIB_ONLY=1 \

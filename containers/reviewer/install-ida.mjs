@@ -30,13 +30,16 @@ try {
 
   const uv = await download("uv.tar.gz", versions.uv.url, versions.uv.sha256);
   execFileSync("tar", ["-xzf", uv, "-C", temporary], { stdio: "inherit" });
-  await copyFile(join(temporary, `uv-${process.arch === "x64" ? "x86_64" : process.arch}-unknown-linux-gnu`, "uv"), "/usr/local/bin/uv");
-  await chmod("/usr/local/bin/uv", 0o755);
+  await copyFile(join(temporary, `uv-${process.arch === "x64" ? "x86_64" : process.arch}-unknown-linux-gnu`, "uv"), "/usr/local/bin/uv-real");
+  await chmod("/usr/local/bin/uv-real", 0o755);
 
   const source = await download("ida-mcp.tar.gz", versions.idaMcp.sourceUrl, versions.idaMcp.sourceSha256);
   await mkdir("/opt/ida-mcp", { recursive: true });
   execFileSync("tar", ["-xzf", source, "--strip-components=1", "-C", "/opt/ida-mcp"], { stdio: "inherit" });
   execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts"], { cwd: "/opt/ida-mcp", stdio: "inherit", timeout: 10 * 60 * 1000 });
-  execFileSync("uv", ["sync", "--frozen", "--no-dev"], { cwd: "/opt/ida-mcp", stdio: "inherit", timeout: 10 * 60 * 1000 });
+  execFileSync("/usr/local/bin/uv-real", ["sync", "--frozen", "--no-dev"], { cwd: "/opt/ida-mcp", stdio: "inherit", timeout: 10 * 60 * 1000 });
   execFileSync("/opt/ida-mcp/.venv/bin/ida-mcp", ["--help"], { stdio: "inherit", timeout: 120000 });
+  await copyFile("/usr/local/share/sideband-reviewer/reviewer-uv", "/usr/local/bin/uv");
+  await chmod("/usr/local/bin/uv", 0o755);
+  execFileSync("/usr/local/bin/uv", ["run", "--no-dev", "ida-mcp", "--help"], { cwd: "/opt/ida-mcp", stdio: "inherit", timeout: 120000 });
 } finally { await rm(temporary, { recursive: true, force: true }); }

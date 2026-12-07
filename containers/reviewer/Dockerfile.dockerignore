@@ -8,6 +8,7 @@
 !containers/reviewer/install-harnesses.mjs
 !containers/reviewer/install-ida.mjs
 !containers/reviewer/ida-smoke.mjs
+!containers/reviewer/reviewer-uv
 !containers/reviewer/reviewer-askpass
 !containers/reviewer/versions.json
 !containers/reviewer/sideband

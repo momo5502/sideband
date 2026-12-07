@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+if [ "$(pwd -P)" = "/opt/ida-mcp" ] && [ "$#" -ge 3 ] \
+  && [ "$1" = "run" ] && [ "$2" = "--no-dev" ] && [ "$3" = "ida-mcp" ]; then
+  shift 3
+  exec /opt/ida-mcp/.venv/bin/ida-mcp "$@"
+fi
+
+exec /usr/local/bin/uv-real "$@"
