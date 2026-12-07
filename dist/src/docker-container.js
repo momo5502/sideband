@@ -81,6 +81,7 @@ export async function runDockerContainer() {
         await directory(`${root}/.idapro`);
         await directory(`${root}/.idapro/mcp`);
         await writeFile(`${root}/.idapro/idapro.hexlic`, idaLicense, { mode: 0o600 });
+        await writeFile(`${root}/.idapro/ida-config.json`, JSON.stringify({ Paths: { "ida-install-dir": "/opt/ida" } }), { mode: 0o600 });
         if (!idaReady.has(id)) {
             await command("/opt/ida-mcp/.venv/bin/python", ["-c", 'import idapro; import ida_pro, ida_registry; ida_registry.reg_write_int("EULA 90" if ida_pro.IDA_SDK_VERSION < 950 else "EULA 95", 1)'], root, environment(id, {}));
             idaReady.add(id);
