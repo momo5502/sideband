@@ -36,7 +36,7 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
   await writeFile(join(directory,"claude"),'#!/bin/sh\nexec node /test/harness.mjs claude "$@"\n');
   await writeFile(join(directory,"omp"),'#!/bin/sh\nexec node /test/harness.mjs omp "$@"\n');
   await writeFile(join(directory,"git"),'#!/bin/sh\nif [ "$1" = clone ]; then mkdir -p /workspace/repo; /usr/bin/git init -q /workspace/repo; printf original > /workspace/repo/shared.txt; exit 0; fi\nexec /usr/bin/git "$@"\n');
-  await writeFile(join(directory,"Dockerfile"),`FROM ${image}\nUSER root\nCOPY harness.mjs /test/harness.mjs\nCOPY --chmod=0755 claude omp git /usr/local/bin/\nRUN mkdir -p /opt/ida-mcp/.venv/bin && ln -s /bin/true /opt/ida-mcp/.venv/bin/python\nLABEL io.sideband.reviewer.analysis=\"ida-9.5-nexus-2\"\nUSER node:node\n`);
+  await writeFile(join(directory,"Dockerfile"),`FROM ${image}\nUSER root\nCOPY harness.mjs /test/harness.mjs\nCOPY --chmod=0755 claude omp git /usr/local/bin/\nRUN mkdir -p /opt/ida-mcp/.venv/bin && ln -s /bin/true /opt/ida-mcp/.venv/bin/python\nLABEL io.sideband.reviewer.analysis=\"ida-9.5-nexus-3\"\nUSER node:node\n`);
   try{await dockerCommand(["build","--load","-t",fixtureImage,directory]);}
   catch(error){await dockerCommand(["image","rm",fixtureImage]).catch(()=>{});assert.ok(directory.startsWith(join(tmpdir(),"sideband-docker-review-")));await rm(directory,{recursive:true,force:true});throw error;}
   const profiles=join(directory,"docker-reviews.json");

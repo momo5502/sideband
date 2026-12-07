@@ -49,8 +49,8 @@ const {DatabaseSync}=await import("node:sqlite");
 const authDatabase=new DatabaseSync(`${process.env.HOME}/.omp/agent/agent.db`,{readOnly:true});
 try{
   const expected=JSON.parse(await readFile('/usr/local/share/sideband-reviewer/omp-schema.json','utf8'));
-  const schema=new Map(expected.map(row=>[JSON.stringify([row.type,row.name]),row.sql]));
-  assert.ok(authDatabase.prepare('SELECT type,name,sql FROM sqlite_master').all().every(row=>schema.has(JSON.stringify([row.type,row.name]))&&schema.get(JSON.stringify([row.type,row.name]))===row.sql),'native schema including triggers/views matches the trusted build-time snapshot');
+  const schema=new Map(expected.map(row=>[JSON.stringify([row.type,row.name]),new Set([row.sql,...(row.alternateSql??[])])]));
+  assert.ok(authDatabase.prepare('SELECT type,name,sql FROM sqlite_master').all().every(row=>schema.get(JSON.stringify([row.type,row.name]))?.has(row.sql)),'native schema including triggers/views matches the trusted build-time snapshot');
   const tables=authDatabase.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
   assert.ok(tables.includes("auth_credentials"));
   assert.ok(tables.every(name=>name.startsWith("auth_")||["cache","settings","meta","model_perf","model_usage","command_usage","hint_usage","notice_claims","schema_version","usage_history","sqlite_sequence","clients","client_usage"].includes(name)),"native OMP startup schema must match the launcher's credential/config reset policy");

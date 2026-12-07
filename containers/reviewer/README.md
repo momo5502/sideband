@@ -136,7 +136,7 @@ changes, the worker recreates only its builder registration while retaining the
 cache. Running reviewer pairs must be stopped before a build.
 
 The image is tagged `sideband-reviewer:sideband-VERSION`, labeled
-`io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5-nexus-2`,
+`io.sideband.reviewer.protocol=2` and `io.sideband.reviewer.analysis=ida-9.5-nexus-3`,
 then pinned by immutable digest at first launch. A saved pair keeps a compatible
 IDA image digest. After updating Sideband, archive a stopped pair whose saved
 image is incompatible, then Resume it from Archived so the current controller

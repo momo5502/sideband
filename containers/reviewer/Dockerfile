@@ -45,7 +45,7 @@ RUN --mount=type=bind,from=ida-installer,source=ida-pro_95_x64linux.run,target=/
     && chown -R root:root /opt/ida /opt/ida-mcp /usr/local/bin/uv /usr/local/bin/uv-real \
     && chmod -R go-w /opt/ida /opt/ida-mcp /usr/local/bin/uv /usr/local/bin/uv-real \
     && node /usr/local/share/sideband-reviewer/ida-smoke.mjs
-LABEL io.sideband.reviewer.analysis="ida-9.5-nexus-2"
+LABEL io.sideband.reviewer.analysis="ida-9.5-nexus-3"
 ENV IDADIR=/opt/ida \
     IDAPYTHON_VENV_EXECUTABLE=/opt/ida-mcp/.venv/bin/python \
     IDA_NEXUS_IDALIB_ONLY=1 \

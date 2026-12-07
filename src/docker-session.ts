@@ -8,7 +8,7 @@ import { reviewLicense,reviewRepository, reviewSecrets, type LocalDockerProfile 
 import {dockerMemory} from "./docker-memory.js";
 import { REQUEST_TIMEOUT_MS, STARTUP_TIMEOUT_MS } from "./timeouts.js";
 
-export const REVIEW_ANALYSIS="ida-9.5-nexus-2";
+export const REVIEW_ANALYSIS="ida-9.5-nexus-3";
 export const reviewContainer = (pairId:string) => `sideband-review-${pairId}`;
 export const reviewVolumes = (pairId:string) => ["work","state","analysis"].map(kind=>`${reviewContainer(pairId)}-${kind}`);
 export function dockerCommand(args:string[],signal?:AbortSignal):Promise<string>{return new Promise((resolve,reject)=>execFile("docker",args,{windowsHide:true,timeout:REQUEST_TIMEOUT_MS,maxBuffer:1024*1024,signal},(error,stdout,stderr)=>error?reject(new Error(`Docker ${args[0]} failed: ${String(stderr).slice(0,512)||"check that the Linux engine is running."}`)):resolve(stdout)));}
