@@ -43,14 +43,21 @@ async function rpcStartup(command, args, frame, accepts) {
 }
 await rpcStartup("claude", ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'],
   { type: "control_request", request_id: "smoke", request: { subtype: "initialize" } }, packet => packet.type === "control_response" && packet.response?.request_id === "smoke" && packet.response.subtype === "success");
-await rpcStartup("omp", ["--mode", "rpc", "--no-ui", "--no-title", "--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-prewalk", "--auto-approve", "--approval-mode", "yolo"],
-  { type: "get_state", id: "smoke" }, packet => packet.type === "response" && packet.id === "smoke" && packet.success === true);
+const ompArgs=["--mode", "rpc", "--no-ui", "--no-title", "--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp", "--no-prewalk", "--auto-approve", "--approval-mode", "yolo"];
 const {DatabaseSync}=await import("node:sqlite");
+const expected=JSON.parse(await readFile('/usr/local/share/sideband-reviewer/omp-schema.json','utf8'));
+const schema=new Map(expected.map(row=>[JSON.stringify([row.type,row.name]),new Set([row.sql,...(row.alternateSql??[])])]));
+const schemaError=objects=>objects.length<expected.length?"missing trusted objects":objects.length>expected.length||objects.some(row=>!schema.get(JSON.stringify([row.type,row.name]))?.has(row.sql))?"differs from trusted schema":undefined;
+assert.equal(schemaError(expected.slice(0,50)),"missing trusted objects");
+const ompAuth=JSON.stringify({version:1,credentials:[
+  {provider:"anthropic",credential:{type:"api_key",key:"sideband-image-smoke-not-a-real-key"}},
+  {provider:"openai-codex",credential:{type:"oauth",access:"sideband-image-smoke-access",refresh:"sideband-image-smoke-refresh",expires:4102444800000,accountId:"sideband-image-smoke"}}
+]});
+execFileSync("omp",["auth","import","-"],{input:ompAuth,stdio:["pipe","ignore","pipe"],timeout:120000});
+await rpcStartup("omp",ompArgs,{type:"get_state",id:"smoke"},packet=>packet.type==="response"&&packet.id==="smoke"&&packet.success===true);
 const authDatabase=new DatabaseSync(`${process.env.HOME}/.omp/agent/agent.db`,{readOnly:true});
 try{
-  const expected=JSON.parse(await readFile('/usr/local/share/sideband-reviewer/omp-schema.json','utf8'));
-  const schema=new Map(expected.map(row=>[JSON.stringify([row.type,row.name]),new Set([row.sql,...(row.alternateSql??[])])]));
-  assert.ok(authDatabase.prepare('SELECT type,name,sql FROM sqlite_master').all().every(row=>schema.get(JSON.stringify([row.type,row.name]))?.has(row.sql)),'native schema including triggers/views matches the trusted build-time snapshot');
+  assert.equal(schemaError(authDatabase.prepare('SELECT type,name,sql FROM sqlite_master').all()),undefined,'native schema including triggers/views matches the trusted build-time snapshot');
   const tables=authDatabase.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row=>row.name);
   assert.ok(tables.includes("auth_credentials"));
   assert.ok(tables.every(name=>name.startsWith("auth_")||["cache","settings","meta","model_perf","model_usage","command_usage","hint_usage","notice_claims","schema_version","usage_history","sqlite_sequence","clients","client_usage"].includes(name)),"native OMP startup schema must match the launcher's credential/config reset policy");
