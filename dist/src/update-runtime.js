@@ -63,6 +63,62 @@ function runtimeGeneration(entry, directory) {
         return;
     }
 }
+const commandGeneration = /(?<![a-f0-9])([a-f0-9]{16})(?![a-f0-9])/gi;
+function matchRuntimeGenerations(value, found) {
+    commandGeneration.lastIndex = 0;
+    for (let match; (match = commandGeneration.exec(value));)
+        found.add(match[1].toLowerCase());
+}
+async function runningRuntimeGenerations(_directory) {
+    if (process.platform === "win32") {
+        // Elevated/other-user command lines may be null; Sideband's private state and processes share one user.
+        const script = `$pattern='(?i)(?<![0-9a-f])([0-9a-f]{16})(?![0-9a-f])';$seen=@{};Get-CimInstance Win32_Process -ErrorAction Stop|ForEach-Object{$line=$_.CommandLine;if($line){foreach($match in [regex]::Matches($line,$pattern)){$seen[$match.Groups[1].Value.ToLowerInvariant()]=$true}}};$seen.Keys`;
+        try {
+            const output = await runUpdateCommand("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { timeout: REQUEST_TIMEOUT_MS });
+            const generations = output.split(/\s+/).filter(Boolean);
+            return generations.some(value => !runtimeName.test(value)) ? undefined : new Set(generations);
+        }
+        catch {
+            return;
+        }
+    }
+    const found = new Set();
+    if (process.platform === "linux") {
+        let processes;
+        try {
+            processes = await readdir("/proc", { withFileTypes: true });
+        }
+        catch {
+            return;
+        }
+        for (const process of processes) {
+            if (!process.isDirectory() || !/^[1-9]\d*$/.test(process.name))
+                continue;
+            try {
+                matchRuntimeGenerations(await readFile(`/proc/${process.name}/cmdline`, "utf8"), found);
+            }
+            catch (error) {
+                if (!["ENOENT", "ESRCH"].includes(error.code ?? ""))
+                    return;
+            }
+        }
+        return found;
+    }
+    if (process.platform !== "darwin")
+        return;
+    let resolved;
+    const promise = new Promise(resolvePromise => { resolved = resolvePromise; });
+    const child = spawn("ps", ["-axww", "-o", "command="], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    let tail = "", settled = false, timer;
+    const finish = (value) => { if (settled)
+        return; settled = true; clearTimeout(timer); child.stdout?.destroy(); resolved(value); };
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", value => { const text = tail + value; matchRuntimeGenerations(text, found); tail = text.slice(-8192); });
+    child.once("error", () => finish(undefined));
+    child.once("close", code => finish(code === 0 ? found : undefined));
+    timer = setTimeout(() => { child.kill(); finish(undefined); }, REQUEST_TIMEOUT_MS);
+    return promise;
+}
 /** Mark an immutable update runtime as live until this process exits; the parent lease also protects harness children that load its assets. */
 export async function runtimeLease(entry, directory = stateDirectory) {
     const generation = runtimeGeneration(entry, directory);
@@ -80,11 +136,6 @@ export async function runtimeLease(entry, directory = stateDirectory) {
     return async () => {
         process.off("exit", cleanup);
         await unlink(path).catch(() => { });
-        try {
-            if (!(await readdir(leases)).length)
-                await collectRuntimeGenerations(directory);
-        }
-        catch { /* A later startup retries collection. */ }
     };
 }
 async function leased(prefix) {
@@ -119,7 +170,7 @@ async function leased(prefix) {
     return live;
 }
 /** Remove lease-capable runtime generations that no active role, rollback or process still uses. */
-export async function collectRuntimeGenerations(directory = stateDirectory) {
+export async function collectRuntimeGenerations(directory = stateDirectory, scan = runningRuntimeGenerations) {
     const root = runtimeDirectory(directory);
     await mkdir(root, { recursive: true, mode: 0o700 });
     const lockPath = join(root, "install.lock");
@@ -145,12 +196,19 @@ export async function collectRuntimeGenerations(directory = stateDirectory) {
         for (const entry of entries)
             if (entry.isDirectory() && trashName.test(entry.name))
                 await rm(join(root, entry.name), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => { });
+        let running, scanned = false;
         for (const entry of entries) {
             if (!entry.isDirectory() || !runtimeName.test(entry.name) || protectedGenerations.has(entry.name))
                 continue;
             const prefix = join(root, entry.name), inUse = await leased(prefix);
-            if (inUse !== false)
-                continue; // Unmarked generations predate safe leases and remain untouched.
+            if (inUse === true)
+                continue;
+            if (!scanned) {
+                running = await scan(directory);
+                scanned = true;
+            }
+            if (!running || running.has(entry.name))
+                continue;
             const trash = join(root, `.trash-${entry.name}-${randomUUID()}`);
             try {
                 await rename(prefix, trash);

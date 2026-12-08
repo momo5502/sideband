@@ -2,9 +2,11 @@ import { testTimeout } from "./waits.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { updateHarnessPlugins, officialSidebandSource } from "../src/plugin-updates.js";
 import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, privateJson, runtimeEntry, runtimeDirectory, runtimeLease, runtimePrefix, runUpdateCommand, UPDATE_REPOSITORY, type RunUpdateCommand } from "../src/update-runtime.js";
 import { RuntimeUpdater } from "../src/updater.js";
@@ -25,7 +27,7 @@ async function candidate(directory: string, commit = target) {
   return cli;
 }
 
-test("runtime garbage collection preserves selected, live and pre-lease generations", async () => {
+test("runtime garbage collection preserves selected, live and process-referenced legacy generations", async () => {
   const temp = await temporary(), live = "c".repeat(40), stale = "d".repeat(40), legacy = "e".repeat(40);
   let release = async () => {};
   try {
@@ -34,13 +36,44 @@ test("runtime garbage collection preserves selected, live and pre-lease generati
     release = await runtimeLease(runtimeEntry(temp.directory, live), temp.directory);
     const staleLeases = join(runtimePrefix(temp.directory, stale), ".sideband-runtime-leases");
     await mkdir(staleLeases); await writeFile(join(staleLeases, `999999-${randomUUID()}.lease`), "");
-    assert.deepEqual(await collectRuntimeGenerations(temp.directory), [stale.slice(0, 16)]);
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set([legacy.slice(0, 16)])), [stale.slice(0, 16)]);
     for (const commit of [target, previous, live, legacy]) assert.match(await readFile(runtimeEntry(temp.directory, commit), "utf8"), /sideband/);
     await release(); release = async () => {};
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set([legacy.slice(0, 16)])), [live.slice(0, 16)]);
     await assert.rejects(readFile(runtimeEntry(temp.directory, live)), { code: "ENOENT" });
-    assert.deepEqual(await collectRuntimeGenerations(temp.directory), []);
+    assert.match(await readFile(runtimeEntry(temp.directory, legacy), "utf8"), /sideband/);
     await assert.rejects(readFile(join(runtimeDirectory(temp.directory), "install.lock")), { code: "ENOENT" });
   } finally { await release(); await temp.close(); }
+});
+
+test("legacy runtime garbage collection fails closed when process discovery is unavailable", async () => {
+  const temp = await temporary(), legacy = "f".repeat(40);
+  try {
+    await candidate(temp.directory, legacy);
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => undefined), []);
+    assert.match(await readFile(runtimeEntry(temp.directory, legacy), "utf8"), /sideband/);
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set()), [legacy.slice(0, 16)]);
+    await assert.rejects(readFile(runtimeEntry(temp.directory, legacy)), { code: "ENOENT" });
+  } finally { await temp.close(); }
+});
+
+test("runtime garbage collection discovers a relative live process after its lease is gone", { timeout: testTimeout(20000) }, async () => {
+  const temp = await temporary(), legacy = "1".repeat(40), cli = await candidate(temp.directory, legacy), root = runtimeDirectory(temp.directory);
+  await writeFile(cli, "process.stdin.resume();");
+  await mkdir(join(runtimePrefix(temp.directory, legacy), ".sideband-runtime-leases"));
+  const child = spawn(process.execPath, [relative(root, cli)], { cwd: root, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+  const started = once(child, "spawn"), exited = once(child, "exit").then(() => {});
+  try {
+    await started;
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory), []);
+    assert.match(await readFile(cli, "utf8"), /stdin\.resume/);
+    child.kill(); await exited;
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory), [legacy.slice(0, 16)]);
+    await assert.rejects(readFile(cli), { code: "ENOENT" });
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await exited.catch(() => {}); await temp.close();
+  }
 });
 
 test("plugin refresh uses official installed sources, exact Codex marketplace command and real Claude metadata", async () => {
