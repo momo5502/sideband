@@ -200,6 +200,7 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
                 localWorker.start();
             }
             process.send?.({ type: "sideband.ready" });
+            void updater?.collect();
             if (local) {
                 const loginUrl = server.createLocalLogin();
                 if (values["no-browser"])
@@ -322,6 +323,7 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
         if (closing)
             return;
         process.send?.({ type: "sideband.ready" });
+        void updater?.collect();
         console.log(`Sideband worker '${worker.machine.name}' started. Open /chat on your server and select New agent to launch a harness.\nAgent runners keep running when this worker stops. Stop agents from the web panel.`);
         return;
     }

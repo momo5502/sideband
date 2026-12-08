@@ -42,6 +42,19 @@ process.send({type:'sideband.restart',args:['worker','--profile','selected-profi
     }
   } finally { assert.ok(directory.startsWith(join(tmpdir(), "sideband-supervisor-"))); await rm(directory, { recursive: true, force: true }); }
 });
+test("failed switch restores the previous runtime's rollback pointer", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "sideband-supervisor-")), fallback = "e".repeat(40), prior = "a".repeat(40);
+  try {
+    const base = join(directory, "bootstrap.mjs"), next = runtimeEntry(directory, target), restored = runtimeEntry(directory, fallback), script = join(directory, "supervisor.mjs"), rt = runtimeDirectory(directory);
+    await mkdir(dirname(next), { recursive: true }); await mkdir(dirname(restored), { recursive: true });
+    await writeFile(base, `import{writeFileSync}from'node:fs';writeFileSync(${JSON.stringify(join(rt, "worker-active.json"))},JSON.stringify({commit:'${target}',previous:'${fallback}',rollback:'${prior}'}));process.send({type:'sideband.restart'},()=>process.exit(75));`);
+    await writeFile(next, "process.exit(1);");
+    await writeFile(restored, "console.log('restored previous runtime');process.send({type:'sideband.ready'});process.disconnect();");
+    await writeFile(script, `import{supervise}from ${JSON.stringify(pathToFileURL(resolve("dist/src/update-supervisor.js")).href)};process.exitCode=await supervise(${JSON.stringify(base)},['worker'],${JSON.stringify(directory)});`);
+    const result = await run(script, directory); assert.equal(result.code, 0, result.output); assert.match(result.output, /restored previous runtime/);
+    assert.deepEqual(await activeRuntime(directory, "worker"), { commit: fallback, previous: prior });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
 
 test("ordinary startup failure does not roll back an installed runtime", async () => {
   const directory = await mkdtemp(join(tmpdir(), "sideband-supervisor-"));

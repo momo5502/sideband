@@ -1,9 +1,9 @@
 import { ROLLOUT_TIMEOUT_MS } from "./timeouts.js";
 import { randomUUID } from "node:crypto";
-import { open, readFile, stat, unlink } from "node:fs/promises";
+import { open, readFile, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand } from "./update-runtime.js";
+import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, recoverStaleInstallLock, runtimeDirectory, runUpdateCommand } from "./update-runtime.js";
 import { updateHarnessPlugins } from "./plugin-updates.js";
 import { parseUpdate, validCommit } from "./update-types.js";
 export class RuntimeUpdater {
@@ -14,13 +14,14 @@ export class RuntimeUpdater {
     run;
     install;
     plugins;
+    garbageCollect;
     build;
     state = { phase: "idle", message: "Ready", plugins: [], at: Date.now() };
     busy = false;
     task;
     listeners = new Set();
     abort = new AbortController();
-    constructor(role, entry, directory, restart, run = runUpdateCommand, install = installRuntime, plugins = updateHarnessPlugins) {
+    constructor(role, entry, directory, restart, run = runUpdateCommand, install = installRuntime, plugins = updateHarnessPlugins, garbageCollect = collectRuntimeGenerations) {
         this.role = role;
         this.entry = entry;
         this.directory = directory;
@@ -28,6 +29,7 @@ export class RuntimeUpdater {
         this.run = run;
         this.install = install;
         this.plugins = plugins;
+        this.garbageCollect = garbageCollect;
         this.directory = resolve(directory);
         this.build = buildInfo(entry);
         const command = this.run;
@@ -37,6 +39,7 @@ export class RuntimeUpdater {
     close() { this.abort.abort(); }
     /** Wait for the current update's writes, lock release and restart callback to settle. */
     idle() { return this.task ?? Promise.resolve(); }
+    collect() { return this.garbageCollect(this.directory).catch(() => []); }
     onChange(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
     async restore() {
         try {
@@ -53,7 +56,6 @@ export class RuntimeUpdater {
             }
         }
         catch { /* No prior update. */ }
-        await collectRuntimeGenerations(this.directory).catch(() => { });
     }
     async save() { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-update.json`), this.state); for (const listener of this.listeners)
         listener(); }
@@ -74,7 +76,7 @@ export class RuntimeUpdater {
                 for (const listener of this.listeners)
                     listener();
             }
-        }).finally(async () => { await collectRuntimeGenerations(this.directory).catch(() => { }); this.busy = false; });
+        }).finally(() => { this.busy = false; });
     }
     async perform(target) {
         await this.save();
@@ -95,28 +97,8 @@ export class RuntimeUpdater {
                 }
                 if (error.code !== "EEXIST")
                     throw error;
-                let owner = 0;
-                try {
-                    owner = Number(await readFile(lockPath, "utf8"));
-                }
-                catch { /* A racing writer. */ }
-                if (!Number.isSafeInteger(owner) || owner <= 0) {
-                    const info = await stat(lockPath).catch(() => undefined);
-                    if (info && Date.now() - info.mtimeMs > 30000) {
-                        await unlink(lockPath).catch(() => { });
-                        continue;
-                    }
-                }
-                if (owner > 0)
-                    try {
-                        process.kill(owner, 0);
-                    }
-                    catch (probe) {
-                        if (probe.code === "ESRCH") {
-                            await unlink(lockPath).catch(() => { });
-                            continue;
-                        }
-                    }
+                if (await recoverStaleInstallLock(lockPath))
+                    continue;
                 if (Date.now() > deadline)
                     throw new Error("Another local Sideband update is still running.");
                 await sleep(250, undefined, { signal: this.abort.signal });
@@ -144,7 +126,7 @@ export class RuntimeUpdater {
             const active = await activeRuntime(this.directory, this.role);
             this.abort.signal.throwIfAborted();
             if (active?.commit !== target) {
-                await privateJson(join(runtimeDirectory(this.directory), `${this.role}-active.json`), { commit: target, previous: active?.commit ?? null });
+                await privateJson(join(runtimeDirectory(this.directory), `${this.role}-active.json`), { commit: target, previous: active?.commit ?? null, rollback: active?.previous ?? null });
                 activated = true;
             }
             await this.set("restarting", "Restarting into the new version");

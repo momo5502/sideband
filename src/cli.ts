@@ -134,6 +134,7 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
           directory: resolve(values["worker-directory"] ?? join(stateDirectory, "workspaces")), name: values["worker-name"] }); localWorker.start();
       }
       process.send?.({ type: "sideband.ready" });
+      void updater?.collect();
       if (local) {
         const loginUrl = server.createLocalLogin();
         if (values["no-browser"]) console.log(`One-time browser login (single use, expires in 2 minutes): ${loginUrl}`);
@@ -208,7 +209,7 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
           process.exitCode = 1; void close();
         }
       } });
-    await worker.start(); if (closing) return; process.send?.({ type: "sideband.ready" });
+    await worker.start(); if (closing) return; process.send?.({ type: "sideband.ready" }); void updater?.collect();
     console.log(`Sideband worker '${worker.machine.name}' started. Open /chat on your server and select New agent to launch a harness.\nAgent runners keep running when this worker stops. Stop agents from the web panel.`);
     return;
   }

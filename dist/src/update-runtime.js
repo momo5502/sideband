@@ -31,7 +31,7 @@ export async function privateJson(path, value) {
 export async function activeRuntime(directory = stateDirectory, role) {
     try {
         const value = JSON.parse(await readFile(join(runtimeDirectory(directory), role ? `${role}-active.json` : "active.json"), "utf8"));
-        return validCommit(value.commit) && (value.previous === null || validCommit(value.previous)) ? value : undefined;
+        return validCommit(value.commit) && (value.previous === null || validCommit(value.previous)) && (value.rollback === undefined || value.rollback === null || validCommit(value.rollback)) ? value : undefined;
     }
     catch {
         return undefined;
@@ -51,6 +51,34 @@ const processAlive = (pid) => {
         return error.code !== "ESRCH";
     }
 };
+export async function recoverStaleInstallLock(path) {
+    let owner = 0;
+    try {
+        owner = Number(await readFile(path, "utf8"));
+    }
+    catch { /* A racing writer or removed lock is not stale yet. */ }
+    if (Number.isSafeInteger(owner) && owner > 0) {
+        if (processAlive(owner))
+            return false;
+        try {
+            await unlink(path);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
+    const info = await stat(path).catch(() => undefined);
+    if (!info || !Number.isFinite(info.mtimeMs) || Date.now() - info.mtimeMs <= 30000)
+        return false;
+    try {
+        await unlink(path);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
 function runtimeGeneration(entry, directory) {
     try {
         const root = realpathSync(runtimeDirectory(directory)), path = relative(root, realpathSync(entry));
@@ -174,21 +202,30 @@ export async function collectRuntimeGenerations(directory = stateDirectory, scan
     const root = runtimeDirectory(directory);
     await mkdir(root, { recursive: true, mode: 0o700 });
     const lockPath = join(root, "install.lock");
-    let lock;
-    try {
-        lock = await open(lockPath, "wx", 0o600);
-        await lock.writeFile(String(process.pid));
-    }
-    catch (error) {
-        if (error.code === "EEXIST")
+    let lock, attempt = 0;
+    while (!lock) {
+        try {
+            lock = await open(lockPath, "wx", 0o600);
+            await lock.writeFile(String(process.pid));
+        }
+        catch (error) {
+            if (lock) {
+                await lock.close().catch(() => { });
+                await unlink(lockPath).catch(() => { });
+                throw error;
+            }
+            if (error.code !== "EEXIST")
+                throw error;
+            if (attempt++ === 0 && await recoverStaleInstallLock(lockPath))
+                continue;
             return [];
-        throw error;
+        }
     }
     try {
         const protectedGenerations = new Set();
         for (const active of await Promise.all([activeRuntime(directory), activeRuntime(directory, "server"), activeRuntime(directory, "worker")])) {
             if (active)
-                for (const commit of [active.commit, active.previous])
+                for (const commit of [active.commit, active.previous, active.rollback])
                     if (commit)
                         protectedGenerations.add(commit.slice(0, 16));
         }

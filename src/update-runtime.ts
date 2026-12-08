@@ -20,9 +20,9 @@ export async function privateJson(path: string, value: unknown): Promise<void> {
   try { await file.writeFile(JSON.stringify(value)); await file.sync(); await file.close(); await rename(temporary, path); }
   finally { await file.close().catch(() => {}); await unlink(temporary).catch(() => {}); }
 }
-export type ActiveRuntime = { commit: string; previous: string | null };
+export type ActiveRuntime = { commit: string; previous: string | null; rollback?: string | null };
 export async function activeRuntime(directory = stateDirectory, role?: "server" | "worker"): Promise<ActiveRuntime | undefined> {
-  try { const value = JSON.parse(await readFile(join(runtimeDirectory(directory), role ? `${role}-active.json` : "active.json"), "utf8")); return validCommit(value.commit) && (value.previous === null || validCommit(value.previous)) ? value : undefined; }
+  try { const value = JSON.parse(await readFile(join(runtimeDirectory(directory), role ? `${role}-active.json` : "active.json"), "utf8")); return validCommit(value.commit) && (value.previous === null || validCommit(value.previous)) && (value.rollback === undefined || value.rollback === null || validCommit(value.rollback)) ? value : undefined; }
   catch { return undefined; }
 }
 
@@ -34,6 +34,17 @@ const processAlive = (pid: number) => {
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 };
+export async function recoverStaleInstallLock(path: string): Promise<boolean> {
+  let owner = 0;
+  try { owner = Number(await readFile(path, "utf8")); } catch { /* A racing writer or removed lock is not stale yet. */ }
+  if (Number.isSafeInteger(owner) && owner > 0) {
+    if (processAlive(owner)) return false;
+    try { await unlink(path); return true; } catch { return false; }
+  }
+  const info = await stat(path).catch(() => undefined);
+  if (!info || !Number.isFinite(info.mtimeMs) || Date.now() - info.mtimeMs <= 30000) return false;
+  try { await unlink(path); return true; } catch { return false; }
+}
 function runtimeGeneration(entry: string, directory: string): string | undefined {
   try {
     const root = realpathSync(runtimeDirectory(directory)), path = relative(root, realpathSync(entry));
@@ -120,13 +131,20 @@ export async function collectRuntimeGenerations(directory = stateDirectory, scan
   const root = runtimeDirectory(directory);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const lockPath = join(root, "install.lock");
-  let lock: FileHandle | undefined;
-  try { lock = await open(lockPath, "wx", 0o600); await lock.writeFile(String(process.pid)); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return []; throw error; }
+  let lock: FileHandle | undefined, attempt = 0;
+  while (!lock) {
+    try { lock = await open(lockPath, "wx", 0o600); await lock.writeFile(String(process.pid)); }
+    catch (error) {
+      if (lock) { await lock.close().catch(() => {}); await unlink(lockPath).catch(() => {}); throw error; }
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (attempt++ === 0 && await recoverStaleInstallLock(lockPath)) continue;
+      return [];
+    }
+  }
   try {
     const protectedGenerations = new Set<string>();
     for (const active of await Promise.all([activeRuntime(directory), activeRuntime(directory, "server"), activeRuntime(directory, "worker")])) {
-      if (active) for (const commit of [active.commit, active.previous]) if (commit) protectedGenerations.add(commit.slice(0, 16));
+      if (active) for (const commit of [active.commit, active.previous, active.rollback]) if (commit) protectedGenerations.add(commit.slice(0, 16));
     }
     const removed: string[] = [], entries = await readdir(root, { withFileTypes: true });
     for (const entry of entries) if (entry.isDirectory() && trashName.test(entry.name)) await rm(join(root, entry.name), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => {});

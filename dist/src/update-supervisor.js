@@ -94,7 +94,7 @@ export async function supervise(entry, args, directory = stateDirectory, bootstr
             }
             if (!ready && switched && !attemptedRollback && active) {
                 attemptedRollback = true;
-                await privateJson(join(runtimeDirectory(directory), `${role}-active.json`), active.previous ? { commit: active.previous, previous: null } : {});
+                await privateJson(join(runtimeDirectory(directory), `${role}-active.json`), active.previous ? { commit: active.previous, previous: active.rollback ?? null } : {});
                 const status = join(runtimeDirectory(directory), `${role}-update.json`);
                 let previous = {};
                 try {

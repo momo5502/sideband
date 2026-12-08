@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { updateHarnessPlugins, officialSidebandSource } from "../src/plugin-updates.js";
@@ -54,6 +54,18 @@ test("legacy runtime garbage collection fails closed when process discovery is u
     assert.match(await readFile(runtimeEntry(temp.directory, legacy), "utf8"), /sideband/);
     assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set()), [legacy.slice(0, 16)]);
     await assert.rejects(readFile(runtimeEntry(temp.directory, legacy)), { code: "ENOENT" });
+  } finally { await temp.close(); }
+});
+test("runtime garbage collection recovers dead-owner and old malformed install locks", async () => {
+  const temp = await temporary(), deadOwner = "8".repeat(40), malformed = "7".repeat(40), lock = join(runtimeDirectory(temp.directory), "install.lock");
+  try {
+    await candidate(temp.directory, deadOwner);
+    const child = spawn(process.execPath, ["-e", ""]); await once(child, "exit"); await writeFile(lock, String(child.pid));
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set()), [deadOwner.slice(0, 16)]);
+    await candidate(temp.directory, malformed); await writeFile(lock, "incomplete");
+    const old = new Date(Date.now() - 60000); await utimes(lock, old, old);
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory, async () => new Set()), [malformed.slice(0, 16)]);
+    await assert.rejects(readFile(lock), { code: "ENOENT" });
   } finally { await temp.close(); }
 });
 
@@ -181,6 +193,16 @@ test("updater activates only its role after installation/plugins and preserves p
     const restored = new RuntimeUpdater("worker", runtimeEntry(temp.directory, target), temp.directory, async () => {}); await restored.restore();
     assert.equal(restored.state.phase, "done"); assert.match(restored.state.message, /plugins need attention/); assert.equal(restored.state.attempt, updater.state.attempt);
     assert.equal(restored.state.plugins[0]!.state, "failed");
+  } finally { await temp.close(); }
+});
+test("restore completes before post-readiness runtime garbage collection", async () => {
+  const temp = await temporary();
+  let collected = false, finish!: (value: string[]) => void;
+  const pending = new Promise<string[]>(resolvePromise => { finish = resolvePromise; });
+  try {
+    const updater = new RuntimeUpdater("worker", entry, temp.directory, async () => {}, undefined, undefined, undefined, async () => { collected = true; return pending; });
+    await updater.restore(); assert.equal(collected, false);
+    const collection = updater.collect(); assert.equal(collected, true); finish([]); await collection;
   } finally { await temp.close(); }
 });
 

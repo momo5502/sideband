@@ -1,9 +1,9 @@
 import { ROLLOUT_TIMEOUT_MS } from "./timeouts.js";
 import { randomUUID } from "node:crypto";
-import { open, readFile, stat, unlink } from "node:fs/promises";
+import { open, readFile, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand, type RunUpdateCommand } from "./update-runtime.js";
+import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, recoverStaleInstallLock, runtimeDirectory, runUpdateCommand, type RunUpdateCommand } from "./update-runtime.js";
 import { updateHarnessPlugins } from "./plugin-updates.js";
 import { parseUpdate, validCommit, type BuildInfo, type LocalUpdate } from "./update-types.js";
 
@@ -15,7 +15,7 @@ export class RuntimeUpdater {
   private listeners = new Set<() => void>();
   private readonly abort = new AbortController();
   constructor(readonly role: "server" | "worker", readonly entry: string, readonly directory: string, private readonly restart: () => Promise<void>,
-    private readonly run: RunUpdateCommand = runUpdateCommand, private readonly install = installRuntime, private readonly plugins = updateHarnessPlugins) {
+    private readonly run: RunUpdateCommand = runUpdateCommand, private readonly install = installRuntime, private readonly plugins = updateHarnessPlugins, private readonly garbageCollect: typeof collectRuntimeGenerations = collectRuntimeGenerations) {
     this.directory = resolve(directory); this.build = buildInfo(entry);
     const command = this.run; this.run = (name, args, options) => command(name, args, { ...options, signal: this.abort.signal });
   }
@@ -23,6 +23,7 @@ export class RuntimeUpdater {
   close(): void { this.abort.abort(); }
   /** Wait for the current update's writes, lock release and restart callback to settle. */
   idle(): Promise<void> { return this.task ?? Promise.resolve(); }
+  collect(): Promise<string[]> { return this.garbageCollect(this.directory).catch(() => []); }
   onChange(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   async restore(): Promise<void> {
     try {
@@ -35,7 +36,6 @@ export class RuntimeUpdater {
         this.state = { ...previous, phase: "failed", message: "The previous update was interrupted. Check for updates and retry.", at: Date.now() }; await this.save();
       }
     } catch { /* No prior update. */ }
-    await collectRuntimeGenerations(this.directory).catch(() => {});
   }
   private async save(): Promise<void> { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-update.json`), this.state); for (const listener of this.listeners) listener(); }
   private async set(phase: LocalUpdate["phase"], message: string): Promise<void> { this.state = { ...this.state, phase, message, at: Date.now() }; await this.save(); }
@@ -47,7 +47,7 @@ export class RuntimeUpdater {
     this.task = this.perform(target).catch(async error => {
       try { await this.set("failed", error instanceof Error ? error.message.slice(0, 2048) : "Update failed."); }
       catch { for (const listener of this.listeners) listener(); }
-    }).finally(async () => { await collectRuntimeGenerations(this.directory).catch(() => {}); this.busy = false; });
+    }).finally(() => { this.busy = false; });
   }
   private async perform(target: string): Promise<void> {
     await this.save(); const lockPath = join(runtimeDirectory(this.directory), "install.lock");
@@ -59,12 +59,7 @@ export class RuntimeUpdater {
       catch (error) {
         if (lock) { await lock.close(); await unlink(lockPath).catch(() => {}); throw error; }
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        let owner = 0; try { owner = Number(await readFile(lockPath, "utf8")); } catch { /* A racing writer. */ }
-        if (!Number.isSafeInteger(owner) || owner <= 0) {
-          const info = await stat(lockPath).catch(() => undefined);
-          if (info && Date.now() - info.mtimeMs > 30000) { await unlink(lockPath).catch(() => {}); continue; }
-        }
-        if (owner > 0) try { process.kill(owner, 0); } catch (probe) { if ((probe as NodeJS.ErrnoException).code === "ESRCH") { await unlink(lockPath).catch(() => {}); continue; } }
+        if (await recoverStaleInstallLock(lockPath)) continue;
         if (Date.now() > deadline) throw new Error("Another local Sideband update is still running."); await sleep(250, undefined, { signal: this.abort.signal });
       }
     }
@@ -85,7 +80,7 @@ export class RuntimeUpdater {
       }
       const active = await activeRuntime(this.directory, this.role);
       this.abort.signal.throwIfAborted();
-      if (active?.commit !== target) { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-active.json`), { commit: target, previous: active?.commit ?? null }); activated = true; }
+      if (active?.commit !== target) { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-active.json`), { commit: target, previous: active?.commit ?? null, rollback: active?.previous ?? null }); activated = true; }
       await this.set("restarting", "Restarting into the new version");
     } catch (error) { await rollback(); throw error; }
     finally { await lock.close(); await unlink(lockPath).catch(() => {}); }

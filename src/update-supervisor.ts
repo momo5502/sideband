@@ -57,7 +57,7 @@ export async function supervise(entry: string, args: string[], directory = state
     if (requested && result.code === UPDATE_RESTART) { args = nextArgs; switched = true; attemptedRollback = false; continue; }
     if (!ready && switched && !attemptedRollback && active) {
       attemptedRollback = true;
-      await privateJson(join(runtimeDirectory(directory), `${role}-active.json`), active.previous ? { commit: active.previous, previous: null } : {});
+      await privateJson(join(runtimeDirectory(directory), `${role}-active.json`), active.previous ? { commit: active.previous, previous: active.rollback ?? null } : {});
       const status = join(runtimeDirectory(directory), `${role}-update.json`);
       let previous: { attempt?: string; plugins?: unknown[] } = {}; try { previous = JSON.parse(await readFile(status, "utf8")); } catch { /* No saved attempt. */ }
       await privateJson(status, { target: active.commit, ...(previous.attempt ? { attempt: previous.attempt } : {}), phase: "failed", message: "The new runtime did not become ready. The previous runtime was restored.", plugins: previous.plugins ?? [], at: Date.now() });
