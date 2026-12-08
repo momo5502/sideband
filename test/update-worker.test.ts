@@ -1,7 +1,7 @@
 import { testTimeout } from "./waits.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -57,6 +57,7 @@ if(command==='npm') {
     assert.equal(machine.id, original.id); assert.equal(machine.build?.commit, target); assert.equal(machine.build.version, "99.0.0");
     assert.equal(machine.update?.phase, "done"); assert.equal(machine.update.plugins.length, 4); assert.ok(machine.update.plugins.every(plugin => plugin.state === "skipped"));
     assert.equal(child.exitCode, null); assert.ok(log.split("connected and registered").length >= 3, log);
+    assert.ok((await readdir(join(state, "rt", target.slice(0, 16), ".sideband-runtime-leases"))).length > 0, "the running worker must retain its runtime lease");
     assert.match(log, /Sideband worker v[\d.]+ \(bootstrap\) starting/);
     assert.match(log, /Sideband worker v99\.0\.0 \(ffffffff\) starting/);
   } finally {

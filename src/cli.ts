@@ -5,7 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { dirname, join, resolve } from "node:path";
 import { RoomProfiles, stateDirectory } from "./room-profiles.js";
 import { hiddenInput, terminalLogin } from "./terminal-login.js";
-import { buildInfo } from "./update-runtime.js";
+import { buildInfo, runtimeLease } from "./update-runtime.js";
 import { RuntimeUpdater } from "./updater.js";
 import { forwardRuntime, supervise, UPDATE_RESTART } from "./update-supervisor.js";
 import { LocalRun, openBrowser } from "./local-run.js";
@@ -237,4 +237,8 @@ Ctrl+C stops the server/worker; detached agents keep running. Rooms/history are 
   }
   throw new Error("Unknown command. Run sideband --help.");
 }
-main().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : "Command failed."}\n`); process.exitCode = 1; if (process.connected) process.disconnect(); });
+async function run(): Promise<void> {
+  await runtimeLease(resolve(process.argv[1]!), stateDirectory);
+  await main();
+}
+run().catch((error) => { process.stderr.write(`${error instanceof Error ? error.message : "Command failed."}\n`); process.exitCode = 1; if (process.connected) process.disconnect(); });

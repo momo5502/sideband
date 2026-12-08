@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { activeRuntime, buildInfo, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand, type RunUpdateCommand } from "./update-runtime.js";
+import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand, type RunUpdateCommand } from "./update-runtime.js";
 import { updateHarnessPlugins } from "./plugin-updates.js";
 import { parseUpdate, validCommit, type BuildInfo, type LocalUpdate } from "./update-types.js";
 
@@ -35,6 +35,7 @@ export class RuntimeUpdater {
         this.state = { ...previous, phase: "failed", message: "The previous update was interrupted. Check for updates and retry.", at: Date.now() }; await this.save();
       }
     } catch { /* No prior update. */ }
+    await collectRuntimeGenerations(this.directory).catch(() => {});
   }
   private async save(): Promise<void> { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-update.json`), this.state); for (const listener of this.listeners) listener(); }
   private async set(phase: LocalUpdate["phase"], message: string): Promise<void> { this.state = { ...this.state, phase, message, at: Date.now() }; await this.save(); }
@@ -46,7 +47,7 @@ export class RuntimeUpdater {
     this.task = this.perform(target).catch(async error => {
       try { await this.set("failed", error instanceof Error ? error.message.slice(0, 2048) : "Update failed."); }
       catch { for (const listener of this.listeners) listener(); }
-    }).finally(() => { this.busy = false; });
+    }).finally(async () => { await collectRuntimeGenerations(this.directory).catch(() => {}); this.busy = false; });
   }
   private async perform(target: string): Promise<void> {
     await this.save(); const lockPath = join(runtimeDirectory(this.directory), "install.lock");

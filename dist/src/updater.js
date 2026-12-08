@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { activeRuntime, buildInfo, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand } from "./update-runtime.js";
+import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, latestBuild, privateJson, runtimeDirectory, runUpdateCommand } from "./update-runtime.js";
 import { updateHarnessPlugins } from "./plugin-updates.js";
 import { parseUpdate, validCommit } from "./update-types.js";
 export class RuntimeUpdater {
@@ -53,6 +53,7 @@ export class RuntimeUpdater {
             }
         }
         catch { /* No prior update. */ }
+        await collectRuntimeGenerations(this.directory).catch(() => { });
     }
     async save() { await privateJson(join(runtimeDirectory(this.directory), `${this.role}-update.json`), this.state); for (const listener of this.listeners)
         listener(); }
@@ -73,7 +74,7 @@ export class RuntimeUpdater {
                 for (const listener of this.listeners)
                     listener();
             }
-        }).finally(() => { this.busy = false; });
+        }).finally(async () => { await collectRuntimeGenerations(this.directory).catch(() => { }); this.busy = false; });
     }
     async perform(target) {
         await this.save();

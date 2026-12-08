@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { updateHarnessPlugins, officialSidebandSource } from "../src/plugin-updates.js";
-import { activeRuntime, buildInfo, installRuntime, privateJson, runtimeEntry, runtimeDirectory, runUpdateCommand, UPDATE_REPOSITORY, type RunUpdateCommand } from "../src/update-runtime.js";
+import { activeRuntime, buildInfo, collectRuntimeGenerations, installRuntime, privateJson, runtimeEntry, runtimeDirectory, runtimeLease, runtimePrefix, runUpdateCommand, UPDATE_REPOSITORY, type RunUpdateCommand } from "../src/update-runtime.js";
 import { RuntimeUpdater } from "../src/updater.js";
 import { UpdateFleet } from "../src/update-fleet.js";
 import type { Machine } from "../src/orchestration-protocol.js";
@@ -24,6 +24,24 @@ async function candidate(directory: string, commit = target) {
   await writeFile(cli, `console.log('sideband 99.0.0 ${commit}');`);
   return cli;
 }
+
+test("runtime garbage collection preserves selected, live and pre-lease generations", async () => {
+  const temp = await temporary(), live = "c".repeat(40), stale = "d".repeat(40), legacy = "e".repeat(40);
+  let release = async () => {};
+  try {
+    for (const commit of [target, previous, live, stale, legacy]) await candidate(temp.directory, commit);
+    await privateJson(join(runtimeDirectory(temp.directory), "worker-active.json"), { commit: target, previous });
+    release = await runtimeLease(runtimeEntry(temp.directory, live), temp.directory);
+    const staleLeases = join(runtimePrefix(temp.directory, stale), ".sideband-runtime-leases");
+    await mkdir(staleLeases); await writeFile(join(staleLeases, `999999-${randomUUID()}.lease`), "");
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory), [stale.slice(0, 16)]);
+    for (const commit of [target, previous, live, legacy]) assert.match(await readFile(runtimeEntry(temp.directory, commit), "utf8"), /sideband/);
+    await release(); release = async () => {};
+    await assert.rejects(readFile(runtimeEntry(temp.directory, live)), { code: "ENOENT" });
+    assert.deepEqual(await collectRuntimeGenerations(temp.directory), []);
+    await assert.rejects(readFile(join(runtimeDirectory(temp.directory), "install.lock")), { code: "ENOENT" });
+  } finally { await release(); await temp.close(); }
+});
 
 test("plugin refresh uses official installed sources, exact Codex marketplace command and real Claude metadata", async () => {
   const temp = await temporary(), path = join(temp.directory, "node_modules", "sideband");

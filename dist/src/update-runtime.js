@@ -1,8 +1,8 @@
 import { REQUEST_TIMEOUT_MS, COMMAND_TIMEOUT_MS, INSTALL_TIMEOUT_MS } from "./timeouts.js";
 import { randomUUID } from "node:crypto";
-import { realpathSync, existsSync, readFileSync } from "node:fs";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { realpathSync, existsSync, readFileSync, unlinkSync } from "node:fs";
+import { mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { request } from "node:https";
 import spawn from "cross-spawn";
 import { stateDirectory } from "./room-profiles.js";
@@ -35,6 +35,137 @@ export async function activeRuntime(directory = stateDirectory, role) {
     }
     catch {
         return undefined;
+    }
+}
+const runtimeName = /^[a-f0-9]{16}$/;
+const trashName = /^\.trash-[a-f0-9]{16}-[a-f0-9-]{36}$/;
+const leaseDirectory = ".sideband-runtime-leases";
+const processAlive = (pid) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0)
+        return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    }
+    catch (error) {
+        return error.code !== "ESRCH";
+    }
+};
+function runtimeGeneration(entry, directory) {
+    try {
+        const root = realpathSync(runtimeDirectory(directory)), path = relative(root, realpathSync(entry));
+        if (!path || path.startsWith(`..${sep}`))
+            return;
+        const generation = path.split(sep)[0];
+        return runtimeName.test(generation) ? generation : undefined;
+    }
+    catch {
+        return;
+    }
+}
+/** Mark an immutable update runtime as live until this process exits; the parent lease also protects harness children that load its assets. */
+export async function runtimeLease(entry, directory = stateDirectory) {
+    const generation = runtimeGeneration(entry, directory);
+    if (!generation)
+        return async () => { };
+    const leases = join(runtimeDirectory(directory), generation, leaseDirectory);
+    await mkdir(leases, { recursive: true, mode: 0o700 });
+    const path = join(leases, `${process.pid}-${randomUUID()}.lease`), file = await open(path, "wx", 0o600);
+    await file.close();
+    const cleanup = () => { try {
+        unlinkSync(path);
+    }
+    catch { /* Already released. */ } };
+    process.once("exit", cleanup);
+    return async () => {
+        process.off("exit", cleanup);
+        await unlink(path).catch(() => { });
+        try {
+            if (!(await readdir(leases)).length)
+                await collectRuntimeGenerations(directory);
+        }
+        catch { /* A later startup retries collection. */ }
+    };
+}
+async function leased(prefix) {
+    const leases = join(prefix, leaseDirectory);
+    let entries;
+    try {
+        if (!(await stat(leases)).isDirectory())
+            return;
+        entries = await readdir(leases, { withFileTypes: true });
+    }
+    catch (error) {
+        if (error.code === "ENOENT")
+            return;
+        return true;
+    }
+    let live = false;
+    for (const entry of entries) {
+        if (!entry.isFile()) {
+            live = true;
+            continue;
+        }
+        const path = join(leases, entry.name), match = /^([1-9]\d*)-[a-f0-9-]{36}\.lease$/.exec(entry.name);
+        if (!match) {
+            live = true;
+            continue;
+        }
+        if (processAlive(Number(match[1])))
+            live = true;
+        else
+            await unlink(path).catch(() => { });
+    }
+    return live;
+}
+/** Remove lease-capable runtime generations that no active role, rollback or process still uses. */
+export async function collectRuntimeGenerations(directory = stateDirectory) {
+    const root = runtimeDirectory(directory);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    const lockPath = join(root, "install.lock");
+    let lock;
+    try {
+        lock = await open(lockPath, "wx", 0o600);
+        await lock.writeFile(String(process.pid));
+    }
+    catch (error) {
+        if (error.code === "EEXIST")
+            return [];
+        throw error;
+    }
+    try {
+        const protectedGenerations = new Set();
+        for (const active of await Promise.all([activeRuntime(directory), activeRuntime(directory, "server"), activeRuntime(directory, "worker")])) {
+            if (active)
+                for (const commit of [active.commit, active.previous])
+                    if (commit)
+                        protectedGenerations.add(commit.slice(0, 16));
+        }
+        const removed = [], entries = await readdir(root, { withFileTypes: true });
+        for (const entry of entries)
+            if (entry.isDirectory() && trashName.test(entry.name))
+                await rm(join(root, entry.name), { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => { });
+        for (const entry of entries) {
+            if (!entry.isDirectory() || !runtimeName.test(entry.name) || protectedGenerations.has(entry.name))
+                continue;
+            const prefix = join(root, entry.name), inUse = await leased(prefix);
+            if (inUse !== false)
+                continue; // Unmarked generations predate safe leases and remain untouched.
+            const trash = join(root, `.trash-${entry.name}-${randomUUID()}`);
+            try {
+                await rename(prefix, trash);
+            }
+            catch {
+                continue;
+            }
+            removed.push(entry.name);
+            await rm(trash, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => { });
+        }
+        return removed;
+    }
+    finally {
+        await lock.close().catch(() => { });
+        await unlink(lockPath).catch(() => { });
     }
 }
 export function buildInfo(entry) {
