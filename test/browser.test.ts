@@ -28,6 +28,19 @@ async function fetch(server: RoomServer, path: string, tls: boolean) {
     req.once("error", reject); req.end();
   });
 }
+test("resetting a browser transport cancels a handshake without waiting for socket close", async () => {
+  class HungSocket extends EventTarget {
+    readyState = 0;
+    send() {}
+    close() { this.readyState = 2; }
+  }
+  const socket = new HungSocket(), webSocket = socket as unknown as WebSocket;
+  const password = `sb1.${"a".repeat(43)}.${"b".repeat(43)}`;
+  const client = new BrowserRoomClient("ws://suspended.invalid/browser-ws", password, "human", undefined, () => webSocket);
+  const connecting = client.connect(); client.resetConnection();
+  await assert.rejects(connecting, /Connection replaced/);
+});
+
 test("browser-generated keys and signatures interoperate with native Node identities", () => {
   const identity = browserIdentity(crypto.getRandomValues(new Uint8Array(32)), "human");
   assert.deepEqual(identityFor(identity.publicKey, identity.name), identity);

@@ -36,16 +36,31 @@ export class BrowserRoomClient {
   private authenticated = false;
   private multiRoom = false;
   private pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private connecting?: { socket: WebSocket; cancel: () => void };
   constructor(private readonly endpoint: string, private readonly password: string, name: string,
     private readonly key: Uint8Array = crypto.getRandomValues(new Uint8Array(32)), private readonly makeSocket = (url: string) => new WebSocket(url)) {
     if (!/^sb1\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(password)) throw new Error("Copy the complete sb1. password from the server.");
     if (name && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error("Names use letters, digits, underscores and hyphens (up to 64 characters).");
     this.identity = browserIdentity(key, name || undefined);
   }
+  private release(socket: WebSocket): boolean {
+    if (this.socket !== socket) return false;
+    this.socket = undefined; this.authenticated = false;
+    for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error("Connection lost. Check history before resending.")); }
+    this.pending.clear(); return true;
+  }
+  /** Abandon a transport synchronously; late events from it cannot affect the replacement. */
+  resetConnection(): void {
+    const socket = this.socket; if (!socket) return;
+    this.release(socket);
+    if (this.connecting?.socket === socket) { const cancel = this.connecting.cancel; this.connecting = undefined; cancel(); }
+    try { socket.close(); } catch { /* The transport is already unusable. */ }
+  }
   async connect(): Promise<void> {
     if (this.socket) throw new Error("Already connected.");
     const socket = this.makeSocket(this.endpoint); this.socket = socket;
     socket.addEventListener("message", event => {
+      if (this.socket !== socket) return;
       try {
         const packet = JSON.parse(String(event.data));
         if (packet.v !== 1) throw new Error("Unsupported server protocol.");
@@ -74,15 +89,19 @@ export class BrowserRoomClient {
       } catch (error) { this.onError(error instanceof Error ? error : new Error("Invalid server message.")); }
     });
     socket.addEventListener("close", event => {
-      if (this.socket !== socket) return;
-      this.socket = undefined; this.authenticated = false;
-      for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error("Connection lost. Check history before resending.")); }
-      this.pending.clear(); this.onClose(event);
+      if (!this.release(socket)) return;
+      this.onClose(event);
     });
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => { socket.close(); reject(new Error("Connection timed out.")); }, HANDSHAKE_TIMEOUT_MS);
-        const done = (error?: Error) => { clearTimeout(timer); error ? reject(error) : resolve(); };
+        let settled = false;
+        const timer = setTimeout(() => { socket.close(); done(new Error("Connection timed out.")); }, HANDSHAKE_TIMEOUT_MS);
+        const done = (error?: Error) => {
+          if (settled) return; settled = true; clearTimeout(timer);
+          if (this.connecting?.socket === socket) this.connecting = undefined;
+          error ? reject(error) : resolve();
+        };
+        this.connecting = { socket, cancel: () => done(new Error("Connection replaced.")) };
         socket.addEventListener("open", () => done(), { once: true });
         socket.addEventListener("error", () => done(new Error("Cannot connect to this server.")), { once: true });
         socket.addEventListener("close", () => done(new Error("Connection closed.")), { once: true });
@@ -100,15 +119,16 @@ export class BrowserRoomClient {
       this.multiRoom = !!login.rooms?.length;
     } catch (error) { socket.close(); throw error; }
   }
-  request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs = method.startsWith("control.") ? CONTROL_TIMEOUT_MS + 60_000 : REQUEST_TIMEOUT_MS): Promise<T> {
     if (this.socket?.readyState !== 1) return Promise.reject(new Error("Disconnected."));
     const id = randomId();
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error("Request timed out. Check history before resending.")); }, method.startsWith("control.") ? CONTROL_TIMEOUT_MS + 60_000 : REQUEST_TIMEOUT_MS);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error("Request timed out. Check history before resending.")); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.socket!.send(JSON.stringify({ v: 1, id, method, params }));
     });
   }
+  async probe(timeoutMs = 4000): Promise<void> { await this.request("rooms", {}, timeoutMs); }
   rooms(): Promise<Room[]> { return this.request("rooms"); }
   async join(room: string): Promise<Room> {
     const joined = await this.request<Room>("join", { room }); this.room = joined; this.multiRoom = false;
@@ -145,6 +165,6 @@ export class BrowserRoomClient {
   }
   disconnect(): void {
     if (this.socket?.readyState === 1) this.socket.send(JSON.stringify({ v: 1, id: randomId(), method: "logout", params: {} }));
-    this.socket?.close(); this.room = null; this.joinedRooms.clear();
+    this.resetConnection(); this.room = null; this.joinedRooms.clear();
   }
 }

@@ -46,6 +46,7 @@ export function boundedOutput(current, incoming) {
 const initial = () => ({ connection: "off", error: "", view: { kind: "home" }, rooms: [], joined: [], messages: {}, unread: {}, mentions: {}, members: [],
     control: { machines: [], agents: [] }, controlError: "", output: [], outputAgent: "", loading: false });
 const errorText = (error) => error instanceof Error ? error.message : "Request failed.";
+const reconnectAttemptTimeout = 15000;
 /** Owns transport/lifecycle and exposes immutable snapshots to the React workspace. */
 export class BrowserWorkspace {
     window;
@@ -58,6 +59,9 @@ export class BrowserWorkspace {
     attempt = 0;
     generation = 0;
     timer;
+    opening = false;
+    retryPending = false;
+    probing;
     restore = new Set();
     leftRooms = new Set();
     watched = "";
@@ -84,18 +88,30 @@ export class BrowserWorkspace {
         this.pageBuild = window.document.querySelector('meta[name="sideband-build"]')?.getAttribute("content") || undefined;
         window.document.addEventListener("input", event => { if (event.target?.closest?.(".composer"))
             this.draftEditedAt = Date.now(); });
-        window.addEventListener("online", () => this.retry());
-        const visible = () => { if (window.document.visibilityState === "visible") {
-            this.retry();
+        let hidden = window.document.visibilityState === "hidden";
+        window.addEventListener("online", () => this.retry(true));
+        const visible = () => {
+            if (window.document.visibilityState === "hidden") {
+                hidden = true;
+                return;
+            }
+            if (hidden) {
+                hidden = false;
+                this.resume();
+            }
+            else
+                this.retry();
             if (this.state.view.kind === "room")
                 this.markRead(this.state.view.id);
-        } };
+        };
         window.document.addEventListener("visibilitychange", visible);
         window.addEventListener("focus", visible);
         window.addEventListener("pagehide", event => { if (!event.persisted)
             this.dispose(); });
-        window.addEventListener("pageshow", event => { if (event.persisted)
-            visible(); });
+        window.addEventListener("pageshow", event => { if (event.persisted) {
+            hidden = false;
+            this.retry(true);
+        } });
     }
     subscribe = (listener) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
     snapshot = () => this.state;
@@ -285,15 +301,32 @@ export class BrowserWorkspace {
             await this.watchAgent(this.state.view.id);
         this.saveRooms();
     }
-    schedule() {
-        if (this.timer !== undefined || !this.wanted)
+    schedule(immediate = false) {
+        if (!this.wanted)
             return;
-        const generation = this.generation;
+        if (this.opening) {
+            if (immediate)
+                this.retryPending = true;
+            return;
+        }
+        if (this.timer !== undefined) {
+            if (!immediate)
+                return;
+            this.window.clearTimeout(this.timer);
+            this.timer = undefined;
+        }
+        const generation = this.generation, delay = immediate ? 0 : Math.min(10000, 400 * 2 ** Math.min(this.attempt++, 5));
         this.timer = this.window.setTimeout(async () => {
             this.timer = undefined;
             const client = this.client;
             if (!client || !this.wanted || generation !== this.generation)
                 return;
+            this.opening = true;
+            this.retryPending = false;
+            const watchdog = this.window.setTimeout(() => {
+                if (this.opening && this.client === client && generation === this.generation)
+                    client.resetConnection();
+            }, reconnectAttemptTimeout);
             try {
                 await this.open(client, generation);
             }
@@ -307,18 +340,51 @@ export class BrowserWorkspace {
                     return;
                 }
                 this.update({ connection: "reconnecting", error: "" });
-                this.schedule();
             }
-        }, Math.min(10000, 400 * 2 ** Math.min(this.attempt++, 5)));
+            finally {
+                this.window.clearTimeout(watchdog);
+                this.opening = false;
+                if (this.wanted && generation === this.generation && this.state.connection === "reconnecting") {
+                    const pending = this.retryPending;
+                    this.retryPending = false;
+                    this.schedule(pending);
+                }
+            }
+        }, delay);
     }
-    retry() {
-        if (!this.wanted || this.state.connection !== "reconnecting")
+    resume() {
+        if (!this.wanted)
+            return;
+        if (this.state.connection === "reconnecting") {
+            this.retry(true);
+            return;
+        }
+        const client = this.client;
+        if (this.state.connection !== "on" || !client || this.probing)
+            return;
+        const probe = client.probe().catch(() => {
+            if (this.wanted && this.client === client && this.state.connection === "on")
+                this.retry(true);
+        }).finally(() => { if (this.probing === probe)
+            this.probing = undefined; });
+        this.probing = probe;
+    }
+    retry(force = false) {
+        if (!this.wanted || !["on", "reconnecting"].includes(this.state.connection))
+            return;
+        if (!force && this.state.connection !== "reconnecting")
             return;
         if (this.timer !== undefined)
             this.window.clearTimeout(this.timer);
         this.timer = undefined;
         this.attempt = 0;
-        this.schedule();
+        if (force) {
+            this.watched = "";
+            this.clearPending();
+            this.client?.resetConnection();
+            this.update({ connection: "reconnecting", error: "" });
+        }
+        this.schedule(true);
     }
     saveRooms() {
         if (!this.state.identity)

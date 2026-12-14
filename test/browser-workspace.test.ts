@@ -15,12 +15,14 @@ import { draftsStorage, identityStorage, loginStorage, roomsStorage, reloadStora
 
 function workspace(server: RoomServer, options: { build?: string; saved?: Record<string, string>; reload?: () => void } = {}) {
   const origin = `http://127.0.0.1:${server.statusPort}`, dom = new JSDOM("", { url: `${origin}/chat`, pretendToBeVisual: true });
-  const sockets = new Set<WebSocket>();
+  const sockets = new Set<WebSocket>(), clients: BrowserRoomClient[] = [];
   if (options.build) { const meta = dom.window.document.createElement("meta"); meta.name = "sideband-build"; meta.content = options.build; dom.window.document.head.append(meta); }
   for (const [key, value] of Object.entries(options.saved ?? {})) (key === loginStorage ? dom.window.localStorage : dom.window.sessionStorage).setItem(key, value);
-  const store = new BrowserWorkspace(dom.window as unknown as Window, (url, password, name, key) => new BrowserRoomClient(url, password, name, key,
-    address => { const socket = new WebSocket(address, { origin }); sockets.add(socket); socket.once("close", () => sockets.delete(socket)); return socket as unknown as globalThis.WebSocket; }), options.reload);
-  return { store, dom, sockets, close() { store.dispose(); dom.window.close(); } };
+  const store = new BrowserWorkspace(dom.window as unknown as Window, (url, password, name, key) => {
+    const client = new BrowserRoomClient(url, password, name, key, address => { const socket = new WebSocket(address, { origin }); sockets.add(socket); socket.once("close", () => sockets.delete(socket)); return socket as unknown as globalThis.WebSocket; });
+    clients.push(client); return client;
+  }, options.reload);
+  return { store, dom, sockets, clients, close() { store.dispose(); dom.window.close(); } };
 }
 
 test("browser update reload preserves identity, room membership and drafts across new room IDs, and prevents stale-page loops", async () => {
@@ -80,6 +82,30 @@ test("leaving while the browser reconnects cancels room restoration", async () =
     assert.equal(page.store.snapshot().joined.length, 0); assert.equal(page.store.snapshot().view.kind, "home"); await until(async () => (await peer.members()).length === 1);
   } finally { page.close(); await peer.close(); await server.close(); }
 });
+test("foregrounding probes a healthy transport and replaces it only after probe failure", async () => {
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), page = workspace(server);
+  try {
+    await page.store.login("human", server.password); await page.store.openRoom("mobile-resume");
+    const identity = page.store.snapshot().identity!.id, room = page.store.snapshot().lastRoom!, first = [...page.sockets][0]!, client = page.clients[0]!;
+    const originalProbe = client.probe.bind(client); let probeDone!: () => void;
+    const healthy = new Promise<void>(resolvePromise => { probeDone = resolvePromise; });
+    client.probe = async () => { await originalProbe(); probeDone(); };
+    Object.defineProperty(page.dom.window.document, "visibilityState", { configurable: true, value: "hidden" });
+    page.dom.window.document.dispatchEvent(new page.dom.window.Event("visibilitychange"));
+    Object.defineProperty(page.dom.window.document, "visibilityState", { configurable: true, value: "visible" });
+    page.dom.window.document.dispatchEvent(new page.dom.window.Event("visibilitychange")); await healthy;
+    await Promise.resolve(); await Promise.resolve();
+    assert.ok(page.sockets.has(first)); assert.equal(page.store.snapshot().connection, "on");
+    client.probe = async () => { throw new Error("Suspended transport"); };
+    Object.defineProperty(page.dom.window.document, "visibilityState", { configurable: true, value: "hidden" });
+    page.dom.window.document.dispatchEvent(new page.dom.window.Event("visibilitychange"));
+    Object.defineProperty(page.dom.window.document, "visibilityState", { configurable: true, value: "visible" });
+    page.dom.window.document.dispatchEvent(new page.dom.window.Event("visibilitychange"));
+    await until(() => page.store.snapshot().connection === "on" && page.sockets.size === 1 && !page.sockets.has(first));
+    assert.equal(page.store.snapshot().identity?.id, identity); assert.equal(page.store.snapshot().lastRoom, room);
+  } finally { page.close(); await server.close(); }
+});
+
 
 test("the Agents page stops output watching, wins over a slow room join and survives reconnect", async () => {
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), page = workspace(server);
