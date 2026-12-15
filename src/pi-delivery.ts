@@ -64,6 +64,8 @@ export function piRoomDelivery(api: any): { send(message: any, options: any): vo
     const size = Buffer.byteLength(message.content) + 2;
     if (pending.length >= 100 || bytes + size > MAX_BYTES) throw new Error("Sideband room delivery backlog is full; use room history for missed messages.");
     pending.push({ content: message.content, display: message.display, triggerTurn: options?.triggerTurn === true }); bytes += size;
-    if (!isBusy()) schedule();
+    // PI can briefly report non-idle after its run has ended without emitting
+    // another boundary. Keep polling unless our own lifecycle still says busy.
+    schedule();
   } };
 }

@@ -48,6 +48,18 @@ test("PI coalesces idle bursts and wakes for late arrivals; errors and aborts fl
   await f.emit("session_shutdown", { reason: "quit" });
 });
 
+test("PI wakes an idle session after a stale non-idle observation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(); await f.emit("session_start");
+  f.busy(true); f.push("first idle message");
+  t.mock.timers.tick(200); assert.equal(f.sent.length, 0);
+  f.busy(false); t.mock.timers.tick(200);
+  assert.equal(f.sent.length, 1); assert.equal(f.sent[0].message.content, "first idle message");
+  f.push("follow-up"); t.mock.timers.tick(200);
+  assert.equal(f.sent.length, 2, "the first message must not wait to batch with a later arrival");
+  await f.emit("session_shutdown", { reason: "quit" });
+});
+
 test("PI does not queue a second batch after a later turn's steering drain", async () => {
   const f = fixture(); await f.emit("session_start"); f.busy(true); await f.emit("agent_start"); await f.emit("turn_start");
   f.push("first response arrival"); await f.emit("turn_end"); assert.equal(f.sent.length, 1);
