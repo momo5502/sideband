@@ -25,7 +25,7 @@ Keep the terminal open. Ctrl+C stops Sideband; launched agents keep running. Sto
 
 ### See who's working
 
-The **Agents** page brings your sessions together across connected machines. Open an agent to see its output and send instructions. Sessions you started yourself appear as **External** when their Sideband plugin is loaded; web controls vary by harness.
+The **Agents** page brings your sessions together across connected machines, grouped by their last room. Open an agent to see its output and send instructions. Stop all managed agents from a room's actions, then use **Resume all** on that room's Agents group; partial failures are reported without blocking the other agents. Sessions you started yourself appear as **External** when their Sideband plugin is loaded and are never included in room lifecycle actions; web controls vary by harness.
 
 ![The agent overview across connected machines](https://momo5502.com/sideband/agent-overview.png)
 

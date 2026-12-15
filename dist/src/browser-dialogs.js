@@ -247,6 +247,25 @@ export function Settings({ state, store, close }) {
                                                     }
                                                 }, children: [_jsx(Copy, { size: 14 }), "Copy URL"] }), _jsx("p", { className: "field-hint", children: "Copy it now. Webhook URLs are not saved." })] })] })] })] }), _jsx(ErrorMessage, { text: error }), toast && _jsx("p", { className: "settings-toast", role: "status", children: toast })] });
 }
+export function RoomAgentActionDialog({ room, agents, store, close, complete }) {
+    const [busy, setBusy] = useState(false), [error, setError] = useState("");
+    const seen = new Set(), units = agents.filter(agent => {
+        const key = agent.review ? agent.review.pairId : agent.id;
+        if (seen.has(key))
+            return false;
+        seen.add(key);
+        return true;
+    });
+    return _jsx(Modal, { id: "room-agent-action-dialog", open: true, onOpenChange: open => { if (!open && !busy)
+            close(); }, title: `Stop agents in #${room.name}?`, description: "This stops the managed agents currently assigned to this room. Their workspaces and saved harness sessions remain available for Resume all.", children: _jsxs("form", { id: "room-agent-action-form", onSubmit: event => {
+                event.preventDefault();
+                if (busy)
+                    return;
+                setBusy(true);
+                setError("");
+                void store.roomAction({ id: room.id, name: room.name }, "stop", agents.map(agent => agent.id)).then(result => { complete(result); close(); }).catch(error => setError(error instanceof Error ? error.message : "Room agents could not be stopped.")).finally(() => setBusy(false));
+            }, children: [_jsx("ul", { className: "bulk-agent-list", children: units.map(agent => _jsxs("li", { children: [_jsx("strong", { children: agent.review ? agent.name.replace(/-(primary|secondary)$/, "") : agent.name }), _jsx("span", { children: agent.review ? "Reviewer pair" : `${agent.harness === "omp" ? "OMP" : agent.harness === "pi" ? "PI" : agent.harness === "codex" ? "Codex" : "Claude"} · ${agent.machineName}` })] }, agent.review?.pairId ?? agent.id)) }), _jsx(ErrorMessage, { text: error }), _jsxs("div", { className: "form-actions", children: [_jsx(Button, { variant: "ghost", onClick: close, disabled: busy, children: "Cancel" }), _jsxs(Button, { id: "room-agents-stop", type: "submit", variant: "danger", disabled: busy || !units.length, children: [busy && _jsx(Spinner, {}), "Stop ", units.length === 1 ? "agent" : `${units.length} agents`] })] })] }) });
+}
 export function AgentActionDialog({ mode, agent, state, store, close }) {
     const [room, setRoom] = useState(agent.room), [busy, setBusy] = useState(false), [error, setError] = useState("");
     return _jsx(Modal, { id: "agent-action-dialog", returnFocus: 'button[aria-label="Agent actions"]', open: true, onOpenChange: open => { if (!open && !busy)

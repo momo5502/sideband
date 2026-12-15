@@ -111,6 +111,45 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} saved
   } finally { await page?.close(); await runner.close(); await worker.close(); await server.close(); }
 });
 
+test("agents are grouped by their last room and stop or resume as a room set", { timeout: testTimeout(30000) }, async () => {
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), profile = { server: `127.0.0.1:${server.port}`, password: server.password };
+  const machineId = randomUUID(), agents: ManagedAgent[] = [
+    { id: randomUUID(), name: "alpha-agent", harness: "omp", machineId, machineName: "machine", state: "idle", online: true, createdAt: 1, room: "alpha", canResume: true },
+    { id: randomUUID(), name: "beta-agent", harness: "pi", machineId, machineName: "machine", state: "idle", online: true, createdAt: 2, room: "beta", canResume: true },
+  ];
+  const runners = agents.map(agent => new RoomClient(profile, agent.name)), errors: unknown[] = [];
+  let page: Awaited<ReturnType<typeof browserPage>> | undefined;
+  runners.forEach((runner, index) => runner.onEvent((event, command: ControlCommand) => {
+    if (event !== "control.command") return;
+    void (async () => {
+      const agent = agents[index]!;
+      if (command.method === "stop") agent.state = "stopped";
+      if (command.method === "resume") agent.state = "idle";
+      await runner.request("control.publish", { agent, events: [] });
+      await runner.request("control.reply", { id: command.id, result: {} });
+    })().catch(error => errors.push(error));
+  }));
+  try {
+    for (let index = 0; index < runners.length; index++) { await runners[index]!.connect(); await runners[index]!.joinRoom(agents[index]!.room); await runners[index]!.request("control.runner", { agent: agents[index] }); }
+    const alpha = await runners[0]!.joinRoom("alpha");
+    page = await browserPage(server); const p = page; await p.login(); await p.view(alpha.id, alpha.name);
+    p.click('button[aria-label="Room actions"]'); await until(() => !!p.doc.querySelector('[role="menuitem"]')); p.click(p.button("Stop room agents…", "menuitem"));
+    await until(() => !!p.doc.querySelector("#room-agent-action-dialog"));
+    assert.match(p.get("#room-agent-action-dialog").textContent!, /alpha-agent/);
+    assert.doesNotMatch(p.get("#room-agent-action-dialog").textContent!, /beta-agent/);
+    p.submit("#room-agent-action-form"); await until(() => agents[0]!.state === "stopped" && !p.doc.querySelector("#room-agent-action-dialog"));
+    assert.match(p.get(".bulk-action-status").textContent!, /Stopped 1 agent in #alpha/);
+    await p.agents(); await until(() => p.doc.querySelectorAll("#agent-list .agent-group").length === 2);
+    assert.equal(p.doc.querySelector('[data-room="alpha"]')?.querySelector("[data-agent-id]")?.getAttribute("data-agent-id"), agents[0]!.id);
+    assert.equal(p.doc.querySelector('[data-room="beta"]')?.querySelector("[data-agent-id]")?.getAttribute("data-agent-id"), agents[1]!.id);
+    assert.ok(p.doc.querySelector('[data-room="alpha"] .agent-group-resume'));
+    assert.equal(p.doc.querySelector('[data-room="beta"] .agent-group-resume'), null);
+    p.click('[data-room="alpha"] .agent-group-resume'); await until(() => agents[0]!.state === "idle" && !!p.doc.querySelector(".bulk-action-status"));
+    assert.match(p.get(".bulk-action-status").textContent!, /Resumed 1 agent in alpha/);
+    assert.deepEqual(errors, []); assert.deepEqual(p.errors, []);
+  } finally { await page?.close(); for (const runner of runners) await runner.close(); await server.close(); }
+});
+
 test("native Claude setup is explicit, survives an error and blocks launch while trust is being recorded", { timeout: testTimeout(30000) }, async () => {
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 });
   const worker = new RoomClient({ server: `127.0.0.1:${server.port}`, password: server.password }), machineId = randomUUID(), commands: ControlCommand[] = [];

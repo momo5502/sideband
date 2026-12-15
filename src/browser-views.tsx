@@ -1,10 +1,10 @@
 import { Fragment, useMemo, useRef, useState } from "react";
-import { Activity, ArrowUpRight, Bot, Brain, ChevronRight, Hash, Plus, Search, Settings2, Signal, Users, Wrench, X } from "lucide-react";
+import { Activity, ArrowUpRight, Bot, Brain, ChevronRight, Hash, Play, Plus, Search, Settings2, Signal, Users, Wrench, X } from "lucide-react";
 import { clsx } from "clsx";
 import { BrowserWorkspace, identityColor, identityLabel, type WorkspaceState } from "./browser-workspace.js";
-import { Button, Markdown, useLogScroll } from "./browser-components.js";
+import { Button, Markdown, Spinner, useLogScroll } from "./browser-components.js";
 import type { AgentIdentity, Room } from "./room-protocol.js";
-import type { ManagedAgent, OutputEvent } from "./orchestration-protocol.js";
+import type { BulkAgentActionResult, ManagedAgent, OutputEvent } from "./orchestration-protocol.js";
 
 export const allRooms = (state: WorkspaceState) => [...new Map([...state.rooms, ...state.joined].map(room => [room.id, room])).values()];
 export const agentStatus = (agent: ManagedAgent) => agent.archived ? "archived" : agent.online ? agent.state : "offline";
@@ -57,6 +57,7 @@ export function Sidebar({ store, state, close, onNew, onReview=onNew, onJoin, on
 export type AgentFilters = { search: string; machine: string; kind: "all" | "managed" | "external"; archivedOpen: boolean };
 export function AgentDirectory({ store, state, filters, setFilters }: { store: BrowserWorkspace; state: WorkspaceState; filters: AgentFilters; setFilters(value: AgentFilters): void }) {
   const { search, machine, kind } = filters, query = search.trim().toLowerCase();
+  const [busyRoom, setBusyRoom] = useState(""), [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const matches = state.control.agents.filter(agent => (!machine || agent.machineId === machine) && (kind === "all" || (kind === "external") === !!agent.external) &&
     `${agent.name} ${agent.machineName} ${agent.harness} ${agent.folder ?? agent.external?.workspace ?? repositoryName(agent.repository)} ${agent.room ?? ""} ${agentStatus(agent)}`.toLowerCase().includes(query));
   const sorted = (agents: ManagedAgent[]) => agents.sort((a, b) => b.createdAt - a.createdAt || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }) || a.id.localeCompare(b.id));
@@ -64,18 +65,39 @@ export function AgentDirectory({ store, state, filters, setFilters }: { store: B
   const machines = [...new Map([...state.control.machines.map(value => [value.id, value.name] as const), ...state.control.agents.map(value => [value.machineId, value.machineName] as const)]).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const rows = (values: ManagedAgent[]) => values.map(agent => <button key={agent.id} type="button" data-agent-id={agent.id} className="agent-card" onClick={() => { void store.selectAgent(agent.id).catch(() => {}); }} aria-label={`${agent.name}, ${agentStatus(agent)}, ${agent.machineName}`}>
     <span className="agent-card-icon"><Bot size={20} /></span><span className="agent-card-copy"><span className="agent-card-title"><strong>{agent.name}{state.control.agents.some(other => other.id !== agent.id && other.name.toLowerCase() === agent.name.toLowerCase()) && <small className="ml-1 text-zinc-500" title={agent.identityId ?? agent.id}>#{(agent.identityId ?? agent.id).replace(/^agent-/, "").slice(0, 8)}</small>}</strong><span className="badge">{agent.harness === "omp" ? "OMP" : agent.harness === "pi" ? "PI" : agent.harness === "codex" ? "Codex" : "Claude"}</span>{agent.external && <span className="agent-origin">External</span>}</span>
-      <span className="agent-card-meta">{agent.machineName}<span aria-hidden="true"> · </span>{agent.folder ?? agent.external?.workspace ?? repositoryName(agent.repository)}{agent.room && <span> · #{agent.room}</span>}</span></span>
+      <span className="agent-card-meta">{agent.machineName}<span aria-hidden="true"> · </span>{agent.folder ?? agent.external?.workspace ?? repositoryName(agent.repository)}</span></span>
     <Status state={agentStatus(agent)} label /><ChevronRight size={16} className="agent-card-arrow" />
   </button>);
+  const grouped = (values: ManagedAgent[], resumable = false) => {
+    const groups = new Map<string, { key: string; id?: string; name: string; agents: ManagedAgent[] }>();
+    for (const agent of values) {
+      const key = agent.roomId ? `id:${agent.roomId}` : `name:${agent.room.toLowerCase()}`, name = agent.room || "No room";
+      const group = groups.get(key) ?? { key, ...(agent.roomId ? { id: agent.roomId } : {}), name, agents: [] };
+      group.agents.push(agent); groups.set(key, group);
+    }
+    return [...groups.values()].sort((a, b) => a.name === "No room" ? 1 : b.name === "No room" ? -1 : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })).map(group => {
+      const available = resumable ? group.agents.filter(agent => !agent.external && !agent.archived && ["stopped", "failed"].includes(agent.state) && agent.canResume !== false) : [];
+      const resume = () => {
+        if (!available.length || busyRoom) return; setBusyRoom(group.key); setNotice(undefined);
+        void store.roomAction({ id: group.id, name: group.name === "No room" ? "" : group.name }, "resume").then((result: BulkAgentActionResult) => {
+          const succeeded = result.succeeded.reduce((sum, item) => sum + item.ids.length, 0);
+          const failures = result.failed.map(item => `${item.names.join(" + ")}: ${item.error}`).join("; ");
+          setNotice({ error: !!result.failed.length, text: result.failed.length ? `Resumed ${succeeded} agent${succeeded === 1 ? "" : "s"}; ${result.failed.length} failed. ${failures}` : `Resumed ${succeeded} agent${succeeded === 1 ? "" : "s"} in ${group.name}.` });
+        }).catch(error => setNotice({ error: true, text: error instanceof Error ? error.message : "Room agents could not be resumed." })).finally(() => setBusyRoom(""));
+      };
+      return <section key={group.key} className="agent-group" data-room={group.name}><div className="agent-group-heading"><div><Hash size={14} /><strong>{group.name}</strong><span>{group.agents.length}</span></div>{available.length > 0 && <Button className="agent-group-resume" disabled={!!busyRoom || state.connection !== "on"} onClick={resume}>{busyRoom === group.key ? <Spinner size={13} /> : <Play size={13} />}Resume all</Button>}</div><div className="agents-list">{rows(group.agents)}</div></section>;
+    });
+  };
   return <section id="agents-page" className="agents-page" aria-label="All agents">
     <div className="agents-toolbar"><label className="agents-search"><Search size={16} /><input id="agents-search" aria-label="Search agents" placeholder="Search agents, machines or harnesses" value={search} onChange={event => setFilters({ ...filters, search: event.target.value })} /></label>
       <select id="agents-machine" className="select" aria-label="Filter agents by machine" value={machine} onChange={event => setFilters({ ...filters, machine: event.target.value })}><option value="">All machines</option>{machines.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select>
     </div>
     <div className="agents-list-heading"><div className="agents-type-filter" role="group" aria-label="Agent types">{(["all", "managed", "external"] as const).map(value => <Button key={value} variant="ghost" aria-pressed={kind === value} onClick={() => setFilters({ ...filters, kind: value })}>{value === "all" ? "All agents" : value === "managed" ? "Managed" : "External"}</Button>)}</div><span className="agents-result-count">{agents.length} agent{agents.length === 1 ? "" : "s"}</span></div>
     {state.controlError && <div className="inline-error" role="alert">{state.controlError}<Button variant="ghost" disabled={state.connection !== "on"} onClick={() => { void store.refreshControl(); }}>Retry</Button></div>}
-    <div id="agent-list" className="agents-list">{rows(agents)}</div>
+    {notice && <div className={notice.error ? "inline-error" : "bulk-action-status"} role={notice.error ? "alert" : "status"}>{notice.text}</div>}
+    <div id="agent-list" className="agent-groups">{grouped(agents, true)}</div>
     {!agents.length && <div className="agents-empty"><Bot size={26} /><h2>{query || machine || kind !== "all" ? "No matching agents" : "No active agents"}</h2><p>{query || machine || kind !== "all" ? "Try a different search or filter." : archived.length ? "Your saved sessions are in Archived below." : "Start an agent on a connected machine. Sessions with the Sideband plugin also appear here."}</p>{(query || machine || kind !== "all") && <Button onClick={() => setFilters({ ...filters, search: "", machine: "", kind: "all" })}>Clear filters</Button>}</div>}
-    {archived.length > 0 && <details id="archived-agents" className="agents-archived" open={filters.archivedOpen}><summary onClick={event => { event.preventDefault(); setFilters({ ...filters, archivedOpen: !filters.archivedOpen }); }}>Archived <span>{archived.length}</span></summary><div className="agents-list">{rows(archived)}</div></details>}
+    {archived.length > 0 && <details id="archived-agents" className="agents-archived" open={filters.archivedOpen}><summary onClick={event => { event.preventDefault(); setFilters({ ...filters, archivedOpen: !filters.archivedOpen }); }}>Archived <span>{archived.length}</span></summary><div className="agent-groups">{grouped(archived)}</div></details>}
   </section>;
 }
 

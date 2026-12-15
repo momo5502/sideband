@@ -12,7 +12,7 @@ import NodeWebSocket from "ws";
 import { RoomServer } from "../src/room-server.js";
 import { RoomClient } from "../src/room-client.js";
 import { BrowserRoomClient } from "../src/browser-protocol.js";
-import { launchSpec, OutputBuffer, type ControlSnapshot, type OutputSnapshot } from "../src/orchestration-protocol.js";
+import { launchSpec, OutputBuffer, type BulkAgentActionResult, type ControlSnapshot, type ManagedAgent, type OutputSnapshot } from "../src/orchestration-protocol.js";
 import { AgentRunner } from "../src/agent-runner.js";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -54,6 +54,7 @@ test("control registration requires authentication; native room agents cannot la
   try {
     await client.connect(); await web.connect();
     await assert.rejects(client.request("control.list"), /authenticated web panel/);
+    await assert.rejects(client.request("control.room_action", { room: "alpha", action: "stop" }), /authenticated web panel/);
     await assert.rejects(web.request("control.worker", { machine: {} }), /native connection/);
     await assert.rejects(client.request("control.publish", { agent: {}, events: [] }), /Only an agent runner/);
     await assert.rejects(client.request("control.reply", { id: randomUUID(), result: {} }), /Unknown control command/);
@@ -72,6 +73,61 @@ test("control registration requires authentication; native room agents cannot la
     await assert.rejects(impostor.request("control.reply", { id: commandId, result: {} }), /Unknown control command/);
     await client.request("control.reply", { id: commandId, result: {} }); await launch;
   } finally { web.disconnect(); await client.close(); await owner.close(); await impostor.close(); await server.close(); }
+});
+
+test("room lifecycle actions deduplicate reviewer pairs, isolate rooms and report partial failures", async () => {
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 });
+  const profile = { server: `127.0.0.1:${server.port}`, password: server.password }, web = browser(server);
+  const machineId = randomUUID(), pairId = randomUUID(), primaryId = randomUUID(), secondaryId = randomUUID();
+  const descriptions: ManagedAgent[] = [
+    { id: randomUUID(), machineId, machineName: "fixture", name: "good", harness: "omp", room: "alpha", state: "idle", online: true, canResume: true, createdAt: 1 },
+    { id: randomUUID(), machineId, machineName: "fixture", name: "broken", harness: "pi", room: "alpha", state: "idle", online: true, canResume: true, createdAt: 2 },
+    { id: primaryId, machineId, machineName: "fixture", name: "review-primary", harness: "claude", room: "alpha", state: "idle", online: true, canResume: true, persistent: true, createdAt: 3, review: { pairId, profile: "review-fixture", role: "primary", peerId: secondaryId } },
+    { id: secondaryId, machineId, machineName: "fixture", name: "review-secondary", harness: "omp", room: "alpha", state: "idle", online: true, canResume: true, persistent: true, createdAt: 4, review: { pairId, profile: "review-fixture", role: "secondary", peerId: primaryId } },
+    { id: randomUUID(), machineId, machineName: "fixture", name: "late", harness: "omp", room: "alpha", state: "idle", online: true, canResume: true, createdAt: 5 },
+    { id: randomUUID(), machineId, machineName: "fixture", name: "other", harness: "codex", room: "beta", state: "idle", online: true, canResume: true, createdAt: 6 },
+  ];
+  const clients = new Map<string, RoomClient>(), commands: string[] = [], errors: unknown[] = [];
+  for (const agent of descriptions) {
+    const client = new RoomClient(profile, agent.name); clients.set(agent.id, client);
+    client.onEvent((event, command) => {
+      if (event !== "control.command") return;
+      void (async () => {
+        commands.push(`${agent.name}:${command.method}`);
+        if (agent.name === "broken" && command.method === "stop") { await client.request("control.reply", { id: command.id, error: "fixture refused stop" }); return; }
+        const affected = agent.review ? descriptions.filter(candidate => candidate.review?.pairId === agent.review!.pairId) : [agent];
+        for (const item of affected) {
+          item.state = command.method === "stop" ? "stopped" : command.method === "resume" ? "idle" : item.state;
+          await clients.get(item.id)!.request("control.publish", { agent: item, events: [] });
+        }
+        await client.request("control.reply", { id: command.id, result: {} });
+      })().catch(error => errors.push(error));
+    });
+  }
+  try {
+    await web.connect();
+    for (const agent of descriptions) { const client = clients.get(agent.id)!; await client.connect(); await client.joinRoom(agent.room); await client.request("control.runner", { agent }); }
+    const alpha = (await web.request<ControlSnapshot>("control.list")).agents.find(agent => agent.room === "alpha")!.roomId!;
+    await assert.rejects(web.request("control.room_action", { roomId: alpha, room: "alpha", action: "stop" }), /confirmed agent list/);
+    const stop = await web.request<BulkAgentActionResult>("control.room_action", { roomId: alpha, room: "alpha", action: "stop", agentIds: descriptions.filter(agent => agent.name !== "late").map(agent => agent.id) });
+    assert.equal(stop.succeeded.reduce((sum, item) => sum + item.ids.length, 0), 3);
+    assert.deepEqual(stop.failed.map(item => item.names), [["broken"]]);
+    assert.match(stop.failed[0]!.error!, /fixture refused stop/);
+    assert.deepEqual(stop.succeeded.find(item => item.names.includes("review-primary"))?.names, ["review-primary", "review-secondary"], "a pair appears once in the result");
+    assert.deepEqual(stop.skipped.find(item => item.names.includes("late")), { ids: [descriptions.find(agent => agent.name === "late")!.id], names: ["late"], reason: "not confirmed" });
+    assert.equal(commands.filter(command => command.startsWith("review-") && command.endsWith(":stop")).length, 1, "a review pair receives one lifecycle command");
+    let listed = await web.request<ControlSnapshot>("control.list");
+    assert.deepEqual(listed.agents.filter(agent => ["good", "review-primary", "review-secondary"].includes(agent.name)).map(agent => agent.state), ["stopped", "stopped", "stopped"]);
+    assert.equal(listed.agents.find(agent => agent.name === "broken")!.state, "idle");
+    assert.equal(listed.agents.find(agent => agent.name === "late")!.state, "idle", "an agent absent from the confirmation is untouched");
+    assert.equal(listed.agents.find(agent => agent.name === "other")!.state, "idle", "another room is untouched");
+    const resume = await web.request<BulkAgentActionResult>("control.room_action", { roomId: alpha, room: "alpha", action: "resume" });
+    assert.equal(resume.succeeded.reduce((sum, item) => sum + item.ids.length, 0), 3);
+    assert.deepEqual(resume.skipped.map(item => item.names), [["broken"], ["late"]]);
+    listed = await web.request<ControlSnapshot>("control.list");
+    assert.ok(listed.agents.every(agent => agent.state === "idle"));
+    assert.deepEqual(errors, []);
+  } finally { web.disconnect(); for (const client of clients.values()) await client.close(); await server.close(); }
 });
 
 test("forgetting an offline legacy runner uses its existing stop/dispose commands when it reconnects", async () => {

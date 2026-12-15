@@ -716,6 +716,11 @@ export class BrowserWorkspace {
             this.update({ view: { kind: "home" }, output: [], outputAgent: "" });
         return result;
     }
+    async roomAction(room, action, agentIds) {
+        const result = await this.requireClient().request("control.room_action", { ...(room.id ? { roomId: room.id } : {}), room: room.name, action, ...(agentIds ? { agentIds } : {}) });
+        await this.refreshControl();
+        return result;
+    }
     webhook(room, sender) { return this.requireClient().request("webhook", { room, sender }); }
     async updateSideband(start = false) {
         await this.requireClient().request(start ? "control.updates.start" : "control.updates.check");

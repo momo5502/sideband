@@ -17,6 +17,8 @@ export type OutputEvent = { seq: number; at: number; kind: string; text: string 
 export type OutputSnapshot = { events: OutputEvent[]; first: number; next: number };
 export type ControlCommand = { id: string; method: string; params: Record<string, unknown> };
 export type ControlSnapshot = { machines: Machine[]; agents: ManagedAgent[]; serverPort?: number; localOnly?: boolean; updates?: FleetUpdates };
+export type BulkAgentActionItem = { ids: string[]; names: string[]; reason?: string; error?: string };
+export type BulkAgentActionResult = { action: "stop" | "resume"; room: string; succeeded: BulkAgentActionItem[]; skipped: BulkAgentActionItem[]; failed: BulkAgentActionItem[] };
 
 export function modelCatalog(input: unknown): ModelCatalog {
   const value = fields(input, ["models", "at", "error"]);

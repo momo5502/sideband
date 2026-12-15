@@ -6,7 +6,7 @@ import { BrowserWorkspace, identityLabel, type WorkspaceState } from "./browser-
 import { Button, ErrorMessage, Field, Modal, Spinner } from "./browser-components.js";
 import { allRooms, Brand, repositoryName, Status } from "./browser-views.js";
 import type { Room } from "./room-protocol.js";
-import type { ManagedAgent, LaunchSpec, HarnessName, Machine, ModelCatalog, FolderListing } from "./orchestration-protocol.js";
+import type { ManagedAgent, LaunchSpec, HarnessName, Machine, ModelCatalog, FolderListing, BulkAgentActionResult } from "./orchestration-protocol.js";
 import { Updates } from "./browser-updates.js";
 import {WorkflowInput,ReviewerBuildPanel} from "./browser-review.js";
 import {NewReviewProfile,EditReviewProfile} from "./browser-review-profile.js";
@@ -224,6 +224,22 @@ export function Settings({ state, store, close }: { state: WorkspaceState; store
           if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(url).then(() => setToast("URL copied.")).catch(() => { output.current?.focus(); output.current?.select(); }); else { output.current?.focus(); output.current?.select(); setToast("Select and copy the URL."); }
         }}><Copy size={14} />Copy URL</Button><p className="field-hint">Copy it now. Webhook URLs are not saved.</p></div>}</form>}
     </Tabs.Content></Tabs.Root><ErrorMessage text={error} />{toast && <p className="settings-toast" role="status">{toast}</p>}
+  </Modal>;
+}
+export function RoomAgentActionDialog({ room, agents, store, close, complete }: { room: Room; agents: ManagedAgent[]; store: BrowserWorkspace; close(): void; complete(result: BulkAgentActionResult): void }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const seen = new Set<string>(), units = agents.filter(agent => {
+    const key = agent.review ? agent.review.pairId : agent.id;
+    if (seen.has(key)) return false; seen.add(key); return true;
+  });
+  return <Modal id="room-agent-action-dialog" open onOpenChange={open => { if (!open && !busy) close(); }} title={`Stop agents in #${room.name}?`} description="This stops the managed agents currently assigned to this room. Their workspaces and saved harness sessions remain available for Resume all.">
+    <form id="room-agent-action-form" onSubmit={event => {
+      event.preventDefault(); if (busy) return; setBusy(true); setError("");
+      void store.roomAction({ id: room.id, name: room.name }, "stop", agents.map(agent => agent.id)).then(result => { complete(result); close(); }).catch(error => setError(error instanceof Error ? error.message : "Room agents could not be stopped.")).finally(() => setBusy(false));
+    }}>
+      <ul className="bulk-agent-list">{units.map(agent => <li key={agent.review?.pairId ?? agent.id}><strong>{agent.review ? agent.name.replace(/-(primary|secondary)$/, "") : agent.name}</strong><span>{agent.review ? "Reviewer pair" : `${agent.harness === "omp" ? "OMP" : agent.harness === "pi" ? "PI" : agent.harness === "codex" ? "Codex" : "Claude"} · ${agent.machineName}`}</span></li>)}</ul>
+      <ErrorMessage text={error} /><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="room-agents-stop" type="submit" variant="danger" disabled={busy || !units.length}>{busy && <Spinner />}Stop {units.length === 1 ? "agent" : `${units.length} agents`}</Button></div>
+    </form>
   </Modal>;
 }
 export function AgentActionDialog({ mode, agent, state, store, close }: { mode: "room" | "remove"; agent: ManagedAgent; state: WorkspaceState; store: BrowserWorkspace; close(): void }) {

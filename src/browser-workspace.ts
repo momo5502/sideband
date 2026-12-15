@@ -1,7 +1,7 @@
 import { STARTUP_TIMEOUT_MS } from "./timeouts.js";
 import { BrowserRoomClient, base64, unbase64 } from "./browser-protocol.js";
 import type { AgentIdentity, Room, SignedMessage, PresenceEvent } from "./room-protocol.js";
-import type { ControlSnapshot, OutputEvent, OutputSnapshot, LaunchSpec, ManagedAgent } from "./orchestration-protocol.js";
+import type { BulkAgentActionResult, ControlSnapshot, OutputEvent, OutputSnapshot, LaunchSpec, ManagedAgent } from "./orchestration-protocol.js";
 
 export type ChatItem = SignedMessage | PresenceEvent;
 export type View = { kind: "home" | "agents" } | { kind: "room" | "agent"; id: string };
@@ -472,6 +472,10 @@ export class BrowserWorkspace {
     await this.refreshControl();
     if (action === "dispose" || action === "archive") this.update({ view: { kind: "home" }, output: [], outputAgent: "" });
     return result;
+  }
+  async roomAction(room: { id?: string; name: string }, action: "stop" | "resume", agentIds?: string[]) {
+    const result = await this.requireClient().request<BulkAgentActionResult>("control.room_action", { ...(room.id ? { roomId: room.id } : {}), room: room.name, action, ...(agentIds ? { agentIds } : {}) });
+    await this.refreshControl(); return result;
   }
   webhook(room: string, sender: string): Promise<{ path: string }> { return this.requireClient().request("webhook", { room, sender }); }
   async updateSideband(start = false): Promise<void> {

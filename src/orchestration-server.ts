@@ -376,6 +376,61 @@ export class OrchestrationServer {
       }catch(error){for(const row of agents){await this.disableRoomAccess(row.id);this.archived.add(row.id);Object.assign(row.agent,{state:"failed",online:false,archived:true,error:"Docker review launch failed; any existing volumes were preserved."});this.agents.set(row.id,row.agent);await this.save("removal",row.id,{kind:"archived",machineId:machine.id});await this.save("agent",row.id,row.agent);}this.changed();throw error;}
       return{pairId,primaryId,secondaryId};
     }
+    if (method === "control.room_action") {
+      const args = fields(params, ["roomId", "room", "action", "agentIds"]);
+      const action = text(args.action, "action", 32);
+      if (!["stop", "resume"].includes(action)) throw new Error("Room groups support only stop and resume.");
+      const roomId = args.roomId === undefined ? undefined : text(args.roomId, "room ID", 128);
+      if (args.room !== undefined && (typeof args.room !== "string" || args.room.length > 100)) throw new Error("Invalid room name.");
+      if (!roomId && args.room === undefined) throw new Error("Choose an agent room.");
+      if (action === "stop" && args.agentIds === undefined) throw new Error("Stop requires a confirmed agent list.");
+      if (args.agentIds !== undefined && (!Array.isArray(args.agentIds) || args.agentIds.length > 1000)) throw new Error("Invalid confirmed agent list.");
+      const confirmed = args.agentIds === undefined ? undefined : new Set(args.agentIds.map(uuid));
+      const requestedName = args.room as string | undefined, target = this.hooks?.room(roomId, requestedName || undefined);
+      if (roomId && this.hooks && !target) throw new Error("Unknown room.");
+      const targetId = target?.id ?? roomId, targetName = target?.name ?? requestedName ?? "";
+      const matches = [...this.agents.values()].filter(agent => targetId
+        ? agent.roomId === targetId || !agent.roomId && agent.room.toLowerCase() === targetName.toLowerCase()
+        : !agent.roomId && agent.room.toLowerCase() === targetName.toLowerCase());
+      const seen = new Set<string>();
+      const units = matches.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).flatMap(agent => {
+        const key = agent.review ? `review:${agent.review.pairId}` : `agent:${agent.id}`;
+        if (seen.has(key)) return []; seen.add(key);
+        const peer = agent.review ? this.agents.get(agent.review.peerId) : undefined;
+        const members: ManagedAgent[] = peer && peer.review?.pairId === agent.review?.pairId ? [agent, peer] : [agent];
+        return [{ agent, members, item: { ids: members.map(item => item.id), names: members.map(item => item.name) } }];
+      });
+      const outcomes: ({ kind: "succeeded" | "skipped" | "failed"; item: { ids: string[]; names: string[]; reason?: string; error?: string } } | undefined)[] = new Array(units.length);
+      const runnable: number[] = [];
+      for (let index = 0; index < units.length; index++) {
+        const { item, members } = units[index]!;
+        const reason = confirmed && members.every(member => !confirmed.has(member.id)) ? "not confirmed" :
+          members.some(member => member.archived) ? "archived" :
+          action === "stop" && members.every(member => ["stopped", "failed"].includes(member.state)) ? "already stopped" :
+          action === "resume" && members.every(member => !["stopped", "failed"].includes(member.state)) ? "already running" :
+          action === "resume" && members.some(member => member.canResume === false) ? "cannot resume" : undefined;
+        if (reason) outcomes[index] = { kind: "skipped", item: { ...item, reason } }; else runnable.push(index);
+      }
+      let cursor = 0;
+      const run = async () => {
+        while (cursor < runnable.length) {
+          const index = runnable[cursor++]!, { agent, item } = units[index]!;
+          try {
+            await this.request(socket, true, "control.action", { agentId: agent.id, action }, identity);
+            outcomes[index] = { kind: "succeeded", item };
+          } catch (error) {
+            outcomes[index] = { kind: "failed", item: { ...item, error: error instanceof Error ? error.message : "Action failed." } };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(action === "resume" ? 2 : 4, runnable.length) }, run));
+      return {
+        action, room: targetName,
+        succeeded: outcomes.filter(row => row?.kind === "succeeded").map(row => row!.item),
+        skipped: outcomes.filter(row => row?.kind === "skipped").map(row => row!.item),
+        failed: outcomes.filter(row => row?.kind === "failed").map(row => row!.item),
+      };
+    }
     if (method === "control.watch") {
       const args = fields(params, ["agentId", "after"]);
       if (!args.agentId) { this.browsers.set(socket, undefined); return { events: [], first: 1, next: 1 }; }
