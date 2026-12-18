@@ -31,7 +31,7 @@ The **Agents** page brings your sessions together across connected machines, gro
 
 ### Start the next task
 
-Choose **New agent**, pick a machine and harness, then give it a workspace and a task. Start fresh, clone a repository, or use an existing folder. Run in the background or open a terminal where supported.
+Choose **New agent**, then choose either one agent or **Shared environment · multiple agents**. A shared launch prepares one empty workspace, repository checkout, or existing folder once, then starts 2–8 independently managed harness agents in that exact working tree. Each agent has its own name, model, effort, terminal mode, and initial instructions; stop, resume, move, or archive it without affecting the others.
 
 ![The New agent dialog](https://momo5502.com/sideband/new-agent.png)
 
@@ -171,7 +171,7 @@ Settings generates webhook URLs for JSON POSTs: GitHub events become summaries, 
 
 ### Sessions, rooms and updates
 
-Harnesses keep conversation history; workers save resume metadata and keys, mirrored on the server. After a reboot, choose Resume. Existing folders are used in place: agents sharing a folder share its changes. Archive never deletes a workspace.
+Harnesses keep conversation history; workers save resume metadata and keys, mirrored on the server. After a reboot, choose Resume. Existing folders and shared-environment checkouts are used in place: agents sharing one see the same changes while retaining independent lifecycle controls. Archive never deletes a workspace.
 
 Room names are unique, ignoring case; IDs and names persist on configured servers. Membership and the latest 50 messages are in memory, and missed messages aren't replayed. Browser drafts survive supported automatic UI refreshes.
 

@@ -77,10 +77,10 @@ export class AgentRunner {
         this.directory = resolve(config.root, config.id);
         if (relative(resolve(config.root), this.directory) !== config.id)
             throw new Error("Invalid workspace path.");
-        this.workspace = restored?.agent.folder ?? spec.folder ?? join(this.directory, spec.repository ? "repo" : "workspace");
+        this.workspace = restored?.agent.sharedWorkspace ?? restored?.agent.folder ?? config.workspace ?? spec.folder ?? join(this.directory, spec.repository ? "repo" : "workspace");
         this.desiredRoom = spec.room ?? "";
         const { prompt: _prompt, ...description } = spec;
-        this.agent = { ...description, id: config.id, machineId: config.machineId, machineName: config.machineName, room: this.desiredRoom, state: "preparing", online: true, createdAt: Date.now(), canResume: false };
+        this.agent = { ...description, id: config.id, machineId: config.machineId, machineName: config.machineName, room: this.desiredRoom, state: "preparing", online: true, createdAt: Date.now(), canResume: false, ...(config.workspace ? { sharedWorkspace: resolve(config.workspace) } : {}) };
         if (restored) {
             Object.assign(this.agent, restored.agent, { online: true, state: restored.desired === "running" ? "starting" : "stopped", persistent: true, archived: restored.desired === "archived" });
             this.sessionFile = restored.session;
@@ -108,8 +108,8 @@ export class AgentRunner {
                 catch (error) {
                     if (!(error instanceof RoomError) || error.code !== "INVALID_ARGUMENT")
                         throw error;
-                    if (this.agent.folder)
-                        throw new Error("This server must be updated before using agents in existing folders.");
+                    if (this.agent.folder || this.agent.sharedWorkspace)
+                        throw new Error("This server must be updated before using agents in existing or shared folders.");
                     this.legacyServer = true;
                     await this.client.request("control.runner", { agent: this.wireAgent() });
                 }
@@ -327,6 +327,11 @@ export class AgentRunner {
             return;
         if (this.execution)
             await this.execution.prepare();
+        else if (this.config.workspacePrepared) {
+            this.workspace = await existingFolder(this.workspace, true);
+            this.agent.sharedWorkspace = this.workspace;
+            this.record("state", `Using shared workspace: ${this.workspace}`);
+        }
         else if (this.agent.folder) {
             this.workspace = await existingFolder(this.agent.folder, true);
             this.agent.folder = this.workspace;
@@ -342,7 +347,7 @@ export class AgentRunner {
         }
         if (this.closed || this.stopRequested)
             return;
-        if (this.agent.ref && !this.execution)
+        if (this.agent.ref && !this.execution && !this.config.workspacePrepared)
             await this.git(["-C", "repo", "checkout", "--detach", this.agent.ref]);
         this.workspaceReady = true;
         this.agent.canResume = true;

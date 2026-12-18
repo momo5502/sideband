@@ -105,16 +105,17 @@ export class OrchestrationServer {
     });
   }
   private agent(input: unknown): ManagedAgent {
-    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "review", "id", "machineId", "machineName", "state", "online", "createdAt", "error", "canResume", "persistent", "archived", "identityId", "roomId"]);
-    const { id, machineId, machineName, state, createdAt, error, online, canResume, persistent, archived, identityId, roomId, ...spec } = value;
+    const value = fields(input, ["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "prompt", "terminal", "review", "id", "machineId", "machineName", "state", "online", "createdAt", "error", "canResume", "persistent", "archived", "identityId", "roomId", "sharedWorkspace"]);
+    const { id, machineId, machineName, state, createdAt, error, online, canResume, persistent, archived, identityId, roomId, sharedWorkspace, ...spec } = value;
     for (const flag of [persistent, archived]) if (flag !== undefined && typeof flag !== "boolean") throw new Error("Invalid persistence flag.");
     if (canResume !== undefined && typeof canResume !== "boolean") throw new Error("Invalid resume capability.");
+    if (sharedWorkspace !== undefined && (typeof sharedWorkspace !== "string" || sharedWorkspace.length > 4096 || /[\x00-\x1f]/.test(sharedWorkspace) || !(/^[A-Za-z]:[\\/]/.test(sharedWorkspace) || sharedWorkspace.startsWith("/") || /^\\\\[^\\]+\\[^\\]+/.test(sharedWorkspace)))) throw new Error("Invalid shared workspace path.");
     if (!["preparing", "starting", "idle", "busy", "stopped", "failed"].includes(state as string) || !Number.isFinite(createdAt)) throw new Error("Invalid agent state.");
     const previous = this.agents.get(String(id)), priorRoom = previous?.roomId && this.hooks?.room(previous.roomId);
     const reference = typeof roomId === "string" ? roomId : priorRoom && (previous?.room === spec.room || priorRoom.aliases?.some(name => name.toLowerCase() === String(spec.room).toLowerCase())) ? priorRoom.id : undefined;
     const room = this.hooks?.room(reference, typeof spec.room === "string" ? spec.room : undefined);
     return { ...launchSpec(spec), id: uuid(id), machineId: uuid(machineId), machineName: text(machineName, "machine name", 100), state: state as ManagedAgent["state"], createdAt: createdAt as number,
-      room: room?.name ?? (typeof spec.room === "string" ? spec.room : ""), ...(room ? { roomId: room.id } : {}), online: true, ...(persistent !== undefined ? { persistent: persistent as boolean } : {}), ...(archived !== undefined ? { archived: archived as boolean } : {}), ...(typeof identityId === "string" ? { identityId: text(identityId, "identity", 100) } : {}), ...(error ? { error: text(error, "error", 2048) } : {}), ...(canResume !== undefined ? { canResume: canResume as boolean } : {}) };
+      room: room?.name ?? (typeof spec.room === "string" ? spec.room : ""), ...(room ? { roomId: room.id } : {}), ...(typeof sharedWorkspace === "string" ? { sharedWorkspace } : {}), online: true, ...(persistent !== undefined ? { persistent: persistent as boolean } : {}), ...(archived !== undefined ? { archived: archived as boolean } : {}), ...(typeof identityId === "string" ? { identityId: text(identityId, "identity", 100) } : {}), ...(error ? { error: text(error, "error", 2048) } : {}), ...(canResume !== undefined ? { canResume: canResume as boolean } : {}) };
   }
   async request(socket: WebSocket, browser: boolean, method: string, params: unknown, identity: AgentIdentity): Promise<unknown> {
     if (method === "control.worker" || method === "control.runner") {
@@ -162,7 +163,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true,reviewMemory:true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, groupLaunch: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true,reviewMemory:true } } : { capabilities: { rename: true } }) };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -193,11 +194,11 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards","reviewMemoryMiB"]);
+      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "groupLaunch", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards","reviewMemoryMiB"]);
       if (!Object.values(args).length || Object.entries(args).some(([key,value]) => !["dockerReviews","reviewMemoryMiB"].includes(key)&&value !== true)) throw new Error("Invalid capability.");
       if(args.reviewMemoryMiB!==undefined&&(!Number.isInteger(args.reviewMemoryMiB)||Number(args.reviewMemoryMiB)<2048||Number(args.reviewMemoryMiB)>65536))throw new Error("Invalid reviewer memory ceiling.");
       if (args.rename) peer.rename = true;
-      if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
+      if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.groupLaunch) machine.groupLaunch = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
         if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;if(args.reviewWildcards)machine.reviewWildcards=true;if(args.reviewMemoryMiB!==undefined)machine.reviewMemoryMiB=Number(args.reviewMemoryMiB);
         if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label","ready"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||v.ready!==undefined&&typeof v.ready!=="boolean")throw new Error("Invalid Docker profile ID or readiness.");return{id:v.id,label:text(v.label,"Docker profile label",100),...(v.ready!==undefined?{ready:v.ready as boolean}:{})};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
         await this.save("machine", peer.id, machine); }
@@ -348,6 +349,40 @@ export class OrchestrationServer {
       try { await this.dispatch(this.workers.get(machine.id), "launch", { id, spec }); }
       catch (error) { await this.disableRoomAccess(id); throw error; }
       return { id };
+    }
+    if (method === "control.launch_group") {
+      const args = fields(params, ["machineId", "groupId", "repository", "folder", "ref", "room", "agents"]), machine = this.machines.get(uuid(args.machineId));
+      if (!machine?.online || !machine.groupLaunch) throw new Error("Choose an online machine with current shared-workspace launch support.");
+      if (!Array.isArray(args.agents) || args.agents.length < (args.groupId === undefined ? 2 : 1) || args.agents.length > 8) throw new Error("Choose between 2 and 8 agents.");
+      const groupId = args.groupId === undefined ? randomUUID() : uuid(args.groupId);
+      const environment = { ...(args.repository !== undefined ? { repository: args.repository } : {}), ...(args.folder !== undefined ? { folder: args.folder } : {}), ...(args.ref !== undefined ? { ref: args.ref } : {}), ...(args.room !== undefined ? { room: args.room } : {}) };
+      const rows = args.agents.map(value => {
+        const input = fields(value, ["name", "harness", "model", "effort", "prompt", "terminal"]);
+        const spec = launchSpec({ ...environment, ...input });
+        if (!machine.harnesses.includes(spec.harness)) throw new Error(`${spec.harness} is not available on this machine.`);
+        if (spec.folder && !machine.folders) throw new Error("Update this worker to launch in an existing folder.");
+        if (spec.terminal && (!machine.terminal || machine.terminal === "none")) throw new Error("This worker cannot open a terminal.");
+        if (spec.terminal && spec.harness === "claude" && machine.platform !== "win32" && machine.terminal !== "tmux") throw new Error("Native Claude input requires Windows or tmux.");
+        return { id: randomUUID(), spec };
+      });
+      if (new Set(rows.map(row => row.spec.name.toLowerCase())).size !== rows.length) throw new Error("Agent names in one launch must be distinct.");
+      try {
+        for (const row of rows) await this.assignRoomAccess(row.id, machine.id, row.spec.room ?? "", row.spec.name);
+        const response = fields(await this.dispatch(this.workers.get(machine.id), "launch_group", { groupId, agents: rows }), ["groupId", "results"]);
+        if (response.groupId !== groupId || !Array.isArray(response.results) || response.results.length !== rows.length) throw new Error("Invalid shared-workspace launch response.");
+        const results = response.results.map(value => fields(value, ["id", "error"]));
+        const launched: { id: string; name: string; harness: HarnessName }[] = [], failed: { name: string; harness: HarnessName; error: string }[] = [];
+        for (const row of rows) {
+          const result = results.find(value => value.id === row.id);
+          if (!result || result.error !== undefined && typeof result.error !== "string") throw new Error("Invalid shared-workspace agent result.");
+          if (result.error) { await this.disableRoomAccess(row.id); failed.push({ name: row.spec.name, harness: row.spec.harness, error: result.error.slice(0, 2048) }); }
+          else launched.push({ id: row.id, name: row.spec.name, harness: row.spec.harness });
+        }
+        return { groupId, launched, failed };
+      } catch (error) {
+        for (const row of rows) if (!this.agents.has(row.id)) await this.disableRoomAccess(row.id);
+        throw error;
+      }
     }
     if(method==="control.review_workflow"){
       const args=fields(params,["agentId","text","version"]),agent=this.agents.get(uuid(args.agentId));

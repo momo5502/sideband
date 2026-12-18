@@ -1,7 +1,7 @@
 import { STARTUP_TIMEOUT_MS } from "./timeouts.js";
 import { BrowserRoomClient, base64, unbase64 } from "./browser-protocol.js";
 import type { AgentIdentity, Room, SignedMessage, PresenceEvent } from "./room-protocol.js";
-import type { BulkAgentActionResult, ControlSnapshot, OutputEvent, OutputSnapshot, LaunchSpec, ManagedAgent } from "./orchestration-protocol.js";
+import type { BulkAgentActionResult, ControlSnapshot, GroupLaunch, GroupLaunchResult, OutputEvent, OutputSnapshot, LaunchSpec, ManagedAgent } from "./orchestration-protocol.js";
 
 export type ChatItem = SignedMessage | PresenceEvent;
 export type View = { kind: "home" | "agents" } | { kind: "room" | "agent"; id: string };
@@ -457,6 +457,12 @@ export class BrowserWorkspace {
     if (this.launchSpecs.size > 50) this.launchSpecs.delete(this.launchSpecs.keys().next().value!);
     if (!this.state.control.agents.some(agent => agent.id === result.id)) this.update({ control: { ...this.state.control, agents: [...this.state.control.agents, pending] } });
     await this.selectAgent(result.id); await this.refreshControl(); return result;
+  }
+  async launchGroup(spec: GroupLaunch): Promise<GroupLaunchResult> {
+    const result = await this.requireClient().request<GroupLaunchResult>("control.launch_group", spec);
+    await this.refreshControl();
+    if (result.launched[0]) await this.selectAgent(result.launched[0].id);
+    return result;
   }
   async launchReview(spec:import("./orchestration-protocol.js").ReviewLaunch){
     const result=await this.requireClient().request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",spec);

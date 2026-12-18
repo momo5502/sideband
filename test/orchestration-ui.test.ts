@@ -38,6 +38,38 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} exist
   } finally { await page?.close(); await worker.close(); await legacy.close(); await runner.close(); await server.close(); }
 });
 
+test("shared environment launch sends one checkout to arbitrary independent agents and retries only failures", { timeout: testTimeout(30000) }, async () => {
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), profile = { server: `127.0.0.1:${server.port}`, password: server.password };
+  const worker = new RoomClient(profile), machineId = randomUUID(), commands: ControlCommand[] = [];
+  let page: Awaited<ReturnType<typeof browserPage>> | undefined;
+  worker.onEvent((event, command: ControlCommand) => {
+    if (event !== "control.command" || command.method !== "launch_group") return;
+    commands.push(command); const agents = command.params.agents as { id: string; spec: { name: string } }[];
+    const results = agents.map((agent, index) => commands.length === 1 && index === 1 ? { id: agent.id, error: "Synthetic Claude startup failure" } : { id: agent.id });
+    void worker.request("control.reply", { id: command.id, result: { groupId: command.params.groupId, results } });
+  });
+  try {
+    await worker.connect(); await worker.request("control.worker", { machine: { id: machineId, name: "shared", platform: "linux", terminal: "tmux", harnesses: ["claude", "omp", "codex"] } }); await worker.request("control.features", { folders: true, groupLaunch: true });
+    page = await browserPage(server); const p = page; await p.login(); await p.navigation(); p.click("#new-agent"); await until(() => !!p.doc.querySelector("#new-agent-dialog"));
+    p.fill("#agent-type", "group"); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 2);
+    p.fill("#agent-repository", "https://example.org/shared.git"); p.fill("#launch-ref", "main");
+    p.fill("#group-name-0", "shared-claude"); p.fill("#group-name-1", "shared-omp");
+    p.fill("#group-prompt-0", "Review changes"); p.fill("#group-prompt-1", "Implement changes");
+    p.click("#add-shared-agent"); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 3);
+    const third = [...p.doc.querySelectorAll<HTMLElement>('[aria-label^="Agent "]')].at(-1)!;
+    p.fill(`#${third.querySelector("input[id^=group-name-]")!.id}`, "shared-codex");
+    p.submit("#agent-launch-form"); await until(() => commands.length === 1 && p.doc.querySelectorAll('[aria-label^="Agent "]').length === 1);
+    const first = commands[0]!, firstAgents = first.params.agents as { spec: Record<string, unknown> }[];
+    assert.equal(firstAgents.length, 3); assert.ok(firstAgents.every(value => value.spec.repository === "https://example.org/shared.git" && value.spec.ref === "main"));
+    assert.deepEqual(firstAgents.map(value => value.spec.name), ["shared-claude", "shared-omp", "shared-codex"]);
+    assert.match(p.get("#launch-error").textContent!, /shared-omp.*Synthetic Claude startup failure/);
+    assert.equal(p.get<HTMLInputElement>("#group-name-1").value, "shared-omp"); assert.equal(p.get<HTMLSelectElement>("#agent-machine").disabled, true);
+    p.submit("#agent-launch-form"); await until(() => commands.length === 2 && !p.doc.querySelector("#new-agent-dialog"));
+    assert.equal(commands[1]!.params.groupId, first.params.groupId); assert.equal((commands[1]!.params.agents as unknown[]).length, 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await page?.close(); await worker.close(); await server.close(); }
+});
+
 test("model picker follows machine and harness, supports custom IDs, refresh and model-specific efforts", { timeout: testTimeout(30000) }, async () => {
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), profile = { server: `127.0.0.1:${server.port}`, password: server.password };
   const worker = new RoomClient(profile), machineId = randomUUID(), commands: ControlCommand[] = [];

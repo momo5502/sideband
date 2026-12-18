@@ -697,6 +697,13 @@ export class BrowserWorkspace {
         await this.refreshControl();
         return result;
     }
+    async launchGroup(spec) {
+        const result = await this.requireClient().request("control.launch_group", spec);
+        await this.refreshControl();
+        if (result.launched[0])
+            await this.selectAgent(result.launched[0].id);
+        return result;
+    }
     async launchReview(spec) {
         const result = await this.requireClient().request("control.launch_review", spec);
         await this.refreshControl();

@@ -292,7 +292,7 @@ export const runUpdateCommand = (command, args, options = {}) => new Promise((re
         return;
     }
     const child = spawn(command, args, { cwd: options.cwd, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes", npm_config_yes: "true" } });
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_SSH_COMMAND: "ssh -oBatchMode=yes", npm_config_yes: "true" } });
     let stdout = "", stderr = "", settled = false, exited = false;
     let drain;
     const cancelled = () => fail(new Error("Update cancelled."));

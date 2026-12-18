@@ -1,9 +1,9 @@
-import { STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.js";
+import { INSTALL_TIMEOUT_MS, STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.js";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname, homedir, platform } from "node:os";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { mkdir, rm, stat } from "node:fs/promises";
 import { AgentStore, leaseIsLive, processStamp } from "./persistence.js";
 import { runUpdateCommand } from "./update-runtime.js";
 import { RoomClient } from "./room-client.js";
@@ -28,6 +28,8 @@ export class Worker {
     models;
     modelSupport = false;
     folderSupport = false;
+    groupLaunchSupport = false;
+    sharedWorkspaces = new Map();
     piSupport = false;
     discoverySupport = false;
     discoveryControl = false;
@@ -81,6 +83,7 @@ export class Worker {
         this.client.onConnected(async () => {
             this.modelSupport = false;
             this.folderSupport = false;
+            this.groupLaunchSupport = false;
             this.renameSupport = false;
             this.piSupport = false;
             this.discoverySupport = false;
@@ -98,6 +101,7 @@ export class Worker {
                 const response = await this.client.request("control.worker", { machine });
                 this.modelSupport = response.capabilities?.models === true;
                 this.folderSupport = response.capabilities?.folders === true;
+                this.groupLaunchSupport = response.capabilities?.groupLaunch === true;
                 this.piSupport = response.capabilities?.pi === true;
                 this.discoverySupport = response.capabilities?.discovery === true;
                 this.discoveryControl = response.capabilities?.discoveryControl === true;
@@ -146,8 +150,8 @@ export class Worker {
             if (this.modelSupport)
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
-            if (this.folderSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.reviewMemorySupport && this.reviewMemoryMiB ? { reviewMemoryMiB: this.reviewMemoryMiB } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+            if (this.folderSupport || this.groupLaunchSupport || this.piSupport || this.renameSupport || this.dockerSupport)
+                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.reviewMemorySupport && this.reviewMemoryMiB ? { reviewMemoryMiB: this.reviewMemoryMiB } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.groupLaunchSupport ? { groupLaunch: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -315,9 +319,9 @@ export class Worker {
     async savedAgent(record) {
         if (!/^[a-f0-9-]{36}$/.test(record.agent.id))
             throw new Error("Invalid saved agent ID.");
-        const workspace = record.agent.folder ?? join(this.root, record.agent.id, record.agent.repository ? "repo" : "workspace");
+        const workspace = record.agent.sharedWorkspace ?? record.agent.folder ?? join(this.root, record.agent.id, record.agent.repository ? "repo" : "workspace");
         let folderError = "";
-        const present = record.agent.review ? !!this.store.registry.get("docker-review", record.agent.review.pairId) : record.agent.folder ? await existingFolder(workspace, true).then(() => true, error => { folderError = error.message; return false; }) : await stat(workspace).then(info => info.isDirectory(), () => false);
+        const present = record.agent.review ? !!this.store.registry.get("docker-review", record.agent.review.pairId) : record.agent.folder || record.agent.sharedWorkspace ? await existingFolder(workspace, true).then(() => true, error => { folderError = error.message; return false; }) : await stat(workspace).then(info => info.isDirectory(), () => false);
         const live = await this.store.live(record.agent.id);
         return { ...record.agent, machineId: this.machine.id, machineName: this.machine.name, online: false, persistent: true, archived: record.desired === "archived",
             state: !present && record.workspaceReady ? "failed" : record.desired !== "running" || !live ? "stopped" : record.agent.state,
@@ -421,6 +425,58 @@ export class Worker {
         })().finally(() => { this.recovering.delete(id); });
         this.recovering.set(id, operation);
         return operation;
+    }
+    async sharedWorkspace(groupId, spec) {
+        const folder = spec.folder ? await existingFolder(spec.folder) : undefined;
+        const environment = { ...(folder ? { folder } : {}), ...(spec.repository ? { repository: spec.repository } : {}), ...(spec.ref ? { ref: spec.ref } : {}) }, key = JSON.stringify(environment);
+        const preparing = this.sharedWorkspaces.get(groupId);
+        if (preparing) {
+            if (preparing.environment !== key)
+                throw new Error("The shared workspace environment changed while it was being prepared.");
+            return preparing.promise;
+        }
+        const operation = (async () => {
+            const saved = this.store.registry.get("shared-workspace", groupId);
+            if (saved) {
+                const expected = { ...(saved.folder ? { folder: saved.folder } : {}), ...(saved.repository ? { repository: saved.repository } : {}), ...(saved.ref ? { ref: saved.ref } : {}) };
+                if (key !== JSON.stringify(expected))
+                    throw new Error("The shared workspace environment changed after agents started.");
+                return existingFolder(saved.path, true);
+            }
+            if (folder) {
+                await this.store.registry.change(() => this.store.registry.put("shared-workspace", groupId, { ...environment, path: folder }));
+                return folder;
+            }
+            const root = join(this.root, ".shared", groupId), path = join(root, spec.repository ? "repo" : "workspace");
+            let created = false;
+            try {
+                await mkdir(join(this.root, ".shared"), { recursive: true, mode: 0o700 });
+                await mkdir(root, { mode: 0o700 });
+                created = true;
+                if (spec.repository) {
+                    await runUpdateCommand("git", ["clone", "--", spec.repository, path], { timeout: INSTALL_TIMEOUT_MS, cwd: this.root, signal: this.probes.signal });
+                    if (spec.ref)
+                        await runUpdateCommand("git", ["checkout", "--detach", spec.ref], { timeout: INSTALL_TIMEOUT_MS, cwd: path, signal: this.probes.signal });
+                }
+                else
+                    await mkdir(path, { mode: 0o700 });
+                await this.store.registry.change(() => this.store.registry.put("shared-workspace", groupId, { ...environment, path }));
+                return path;
+            }
+            catch (error) {
+                if (created)
+                    await rm(root, { recursive: true, force: true }).catch(() => { });
+                throw error;
+            }
+        })();
+        this.sharedWorkspaces.set(groupId, { environment: key, promise: operation });
+        try {
+            return await operation;
+        }
+        finally {
+            if (this.sharedWorkspaces.get(groupId)?.promise === operation)
+                this.sharedWorkspaces.delete(groupId);
+        }
     }
     async command(command) {
         try {
@@ -581,6 +637,46 @@ export class Worker {
                     throw new Error("Model discovery is unavailable for this harness.");
                 await this.refreshModels(harness, true);
                 await this.client.request("control.reply", { id: command.id, result: {} });
+                return;
+            }
+            if (command.method === "launch_group") {
+                const { groupId, agents } = command.params;
+                if (!this.groupLaunchSupport || typeof groupId !== "string" || !/^[a-f0-9-]{36}$/.test(groupId) || !Array.isArray(agents) || agents.length < 1 || agents.length > 8 || Object.keys(command.params).some(key => !["groupId", "agents"].includes(key)))
+                    throw new Error("Invalid shared-workspace launch.");
+                const checked = agents.map(value => {
+                    if (!value || typeof value !== "object" || Array.isArray(value))
+                        throw new Error("Invalid shared-workspace agent.");
+                    const row = value;
+                    if (typeof row.id !== "string" || !/^[a-f0-9-]{36}$/.test(row.id) || Object.keys(row).some(key => !["id", "spec"].includes(key)))
+                        throw new Error("Invalid shared-workspace agent ID.");
+                    const spec = launchSpec(row.spec);
+                    if (spec.review || !this.machine.harnesses.includes(spec.harness))
+                        throw new Error("Invalid shared-workspace harness.");
+                    return { id: row.id, spec };
+                });
+                const environment = JSON.stringify({ repository: checked[0].spec.repository, folder: checked[0].spec.folder, ref: checked[0].spec.ref, room: checked[0].spec.room });
+                if (!checked.every(row => JSON.stringify({ repository: row.spec.repository, folder: row.spec.folder, ref: row.spec.ref, room: row.spec.room }) === environment))
+                    throw new Error("Shared-workspace agents must use one environment.");
+                const workspace = await this.sharedWorkspace(groupId, checked[0].spec), results = [];
+                for (const row of checked) {
+                    try {
+                        let launched = this.launches.get(row.id);
+                        if (!launched) {
+                            const config = { profile: this.options.profile, id: row.id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec: row.spec,
+                                ...(row.spec.folder ? {} : { workspace, workspacePrepared: true }), omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry };
+                            launched = this.spawnRunner(config);
+                            this.launches.set(row.id, launched);
+                            if (this.launches.size > 1000)
+                                this.launches.delete(this.launches.keys().next().value);
+                        }
+                        await launched;
+                        results.push({ id: row.id });
+                    }
+                    catch (error) {
+                        results.push({ id: row.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." });
+                    }
+                }
+                await this.client.request("control.reply", { id: command.id, result: { groupId, results } });
                 return;
             }
             if (command.method === "rename") {
