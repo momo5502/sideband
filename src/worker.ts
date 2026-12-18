@@ -291,6 +291,12 @@ export class Worker {
       const spec = Object.fromEntries(["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "terminal"].flatMap(key => {
         const value = (record.agent as unknown as Record<string, unknown>)[key]; return value === undefined ? [] : [[key, value]];
       }));
+      if (record.agent.harness === "omp" && !record.agent.model && record.agent.state === "failed" && record.agent.error?.includes("OMP exited")) {
+        const model = (await this.models.refresh("omp")).models.find(value => value.isDefault)?.id;
+        if (!model) throw new Error("OMP did not expose a usable default model to the Sideband worker. Restart the worker from the same account and terminal where OMP works, or launch a replacement with an explicit model.");
+        await this.store!.metadata(id, { model });
+        spec.model = model;
+      }
       await this.store!.desired(id, "running");
       try {
         return await this.spawnRunner({ profile: this.options.profile, id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, recover: true,

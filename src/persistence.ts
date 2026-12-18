@@ -151,7 +151,7 @@ export class AgentStore {
       this.registry.put("agent", id, { ...record, desired, updatedAt: Date.now() });
     });
   }
-  async metadata(id: string, patch: { name?: string; room?: string; roomId?: string }): Promise<void> {
+  async metadata(id: string, patch: { name?: string; room?: string; roomId?: string; model?: string }): Promise<void> {
     const lease = this.registry.get<Lease>("lease", id);
     if (await this.live(id)) throw new Error("This agent's controller is still alive. Wait for it to reconnect before changing its saved metadata.");
     await this.registry.change(() => {
