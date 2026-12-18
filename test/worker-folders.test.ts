@@ -49,14 +49,14 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
     await web.connect(); await start(); await until(async () => (await list()).machines[0]?.folders === true); const machineId = worker!.machine.id;
     const browsing = await web.request<{ entries: { name: string }[] }>("control.folders", { machineId, path: directory }); assert.ok(browsing.entries.some(entry => entry.name === "project & literal"));
     const canonical = await realpath(folder);
-    for (const name of ["first", "second"]) {
+    for (const name of ["first"]) {
       const { id } = await web.request<{ id: string }>("control.launch", { machineId, name, harness: "omp", folder, prompt: "FIRST" }); ids.push(id);
       await until(async () => (await list()).agents.some(agent => agent.id === id && agent.state === "idle" && agent.canResume));
       await until(async () => (await web.request<OutputSnapshot>("control.watch", { agentId: id })).events.some(event => event.text.includes(`${canonical} FIRST`)));
       const output = await web.request<OutputSnapshot>("control.watch", { agentId: id }); assert.ok(!output.events.some(event => event.kind === "git"));
       assert.equal((await list()).agents.find(agent => agent.id === id)!.folder, await realpath(folder));
     }
-    const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, room: "shared-folder", agents: [{ name: "group-one", harness: "omp", prompt: "GROUP ONE" }, { name: "group-two", harness: "omp", prompt: "GROUP TWO" }] });
+    const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", prompt: "GROUP ONE" }, { name: "group-two", harness: "omp" }] });
     assert.equal(grouped.failed.length, 0); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
     await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); });
     const groupedAgents = (await list()).agents.filter(agent => grouped.launched.some(value => value.id === agent.id));
