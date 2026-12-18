@@ -66,7 +66,7 @@ export class RoomClient {
     const proxy = roomProxyUrl(this.endpoint, this.options.proxyEnv);
     const connection = new AbortController();
     const agent = proxy ? roomProxyAgent(proxy, connection.signal) : new HttpsAgent({ keepAlive: false });
-    let fatal: Error | undefined;
+    let fatal: Error | undefined, transportError: NodeJS.ErrnoException | undefined;
     agent.on("proxyConnect", (response: { statusCode: number }) => {
       if (response.statusCode === 200) return;
       fatal = response.statusCode === 407
@@ -134,7 +134,7 @@ export class RoomClient {
       } catch (error) { this.error(error); }
     });
     socket.on("ping", resetWatchdog);
-    socket.on("error", () => {});
+    socket.on("error", error => { transportError = error as NodeJS.ErrnoException; });
     socket.on("close", () => {
       connection.abort(); agent.destroy();
       // A failed attempt can finish closing after its replacement has started.
@@ -150,9 +150,12 @@ export class RoomClient {
     try {
       await new Promise<void>((resolve, reject) => {
         socket.once("open", () => pinned ? resolve() : reject(fatal ?? new Error("Server pin was not verified.")));
-        socket.once("error", () => reject(fatal ?? new Error(proxy
-          ? "Cannot connect through the configured HTTP proxy. Check proxy connectivity, TLS trust, and CONNECT access to the Sideband server port."
-          : "Cannot connect to the room server.")));
+        socket.once("error", () => {
+          const code = typeof transportError?.code === "string" && /^[A-Z0-9_]+$/.test(transportError.code) ? ` (${transportError.code})` : "";
+          reject(fatal ?? new Error(proxy
+            ? `Cannot connect through the configured HTTP proxy${code}. Check proxy connectivity, TLS trust, and CONNECT access to the Sideband server port.`
+            : `Cannot connect to the room server${code}.`));
+        });
         socket.once("close", () => reject(fatal ?? new Error("Room server closed the connection.")));
       });
       assertCurrent();

@@ -193,18 +193,20 @@ test("bundled MCP supports a trusted HTTPS proxy while untrusted proxy TLS is re
   const profile = { server: `127.0.0.1:${server.port}`, password: server.password };
   const untrusted = new RoomClient(profile, undefined, { proxyEnv: { HTTPS_PROXY: tunnel.url } });
   const sender = new RoomClient(profile, "sender", { proxyEnv: {} });
-  const mcp = new Client({ name: "proxy-test", version: "1" });
+  const mcp = new Client({ name: "proxy-test", version: "1" }); let childError = "";
   try {
     await assert.rejects(untrusted.connect(), /configured HTTP proxy/);
     const ca = join(directory, "proxy-ca.pem"); await writeFile(ca, tunnel.certificate!);
     await sender.connect(); const room = await sender.joinRoom("https-proxy");
-    await mcp.connect(new StdioClientTransport({ command: process.execPath, args: [join(process.cwd(), "dist/sideband.cjs"), "mcp", "--harness", "claude"],
+    const transport = new StdioClientTransport({ command: process.execPath, args: [join(process.cwd(), "dist/sideband.cjs"), "mcp", "--harness", "claude"],
       env: { ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)),
         SIDEBAND_STATE_DIR: directory, SIDEBAND_CLAUDE_SERVER: profile.server, SIDEBAND_CLAUDE_PASSWORD: profile.password,
-        HTTPS_PROXY: tunnel.url, NODE_EXTRA_CA_CERTS: ca }, stderr: "pipe" }));
+        HTTPS_PROXY: tunnel.url, NODE_EXTRA_CA_CERTS: ca }, stderr: "pipe" });
+    transport.stderr?.on("data", chunk => { childError = (childError + String(chunk)).slice(-4000); });
+    await mcp.connect(transport);
     const call = (name: string, args: Record<string, unknown>) => mcp.callTool({ name, arguments: args });
     const joined = await call("sideband_join_room", { room: room.id, name: "receiver" });
-    assert.equal(joined.isError, undefined, `join through trusted proxy failed: ${JSON.stringify(joined.content)}`);
+    assert.equal(joined.isError, undefined, `join through trusted proxy failed: ${JSON.stringify(joined.content)}; CONNECTs=${JSON.stringify(tunnel.requests)}; stderr=${JSON.stringify(childError)}`);
     let notification: unknown;
     mcp.setNotificationHandler(NotificationSchema.extend({ method: z.literal("notifications/claude/channel") }), value => { notification = value.params; });
     await sender.send("through secure proxy"); await until(() => notification !== undefined);

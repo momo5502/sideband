@@ -447,8 +447,9 @@ export class Worker {
           try {
             let launched = this.launches.get(row.id);
             if (!launched) {
-              const config: RunnerConfig = { profile: this.options.profile, id: row.id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec: row.spec,
-                ...(row.spec.folder ? {} : { workspace, workspacePrepared: true }), omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry };
+              const spec = row.spec.folder ? { ...row.spec, folder: workspace } : row.spec;
+              const config: RunnerConfig = { profile: this.options.profile, id: row.id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec,
+                ...(spec.folder ? {} : { workspace, workspacePrepared: true }), omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry };
               launched = this.spawnRunner(config); this.launches.set(row.id, launched);
               if (this.launches.size > 1000) this.launches.delete(this.launches.keys().next().value!);
             }
