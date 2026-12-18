@@ -413,16 +413,18 @@ export class Worker {
                 const value = record.agent[key];
                 return value === undefined ? [] : [[key, value]];
             }));
+            let resumeModelDefault;
             if (record.agent.harness === "omp" && !record.agent.model && record.agent.state === "failed" && record.agent.error?.includes("OMP exited")) {
                 const model = (await this.models.refresh("omp")).models.find(value => value.isDefault)?.id;
                 if (!model)
                     throw new Error("OMP did not expose a usable default model to the Sideband worker. Restart the worker from the same account and terminal where OMP works, or launch a replacement with an explicit model.");
                 await this.store.metadata(id, { model });
                 spec.model = model;
+                resumeModelDefault = model;
             }
             await this.store.desired(id, "running");
             try {
-                return await this.spawnRunner({ profile: this.options.profile, id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, recover: true,
+                return await this.spawnRunner({ profile: this.options.profile, id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, recover: true, ...(resumeModelDefault ? { resumeModelDefault } : {}),
                     omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry });
             }
             catch (error) {

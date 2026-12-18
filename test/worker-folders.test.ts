@@ -65,6 +65,7 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
     const repaired = (await list()).agents.find(agent => agent.name === "group-bad")!; ids.push(repaired.id);
     await action(repaired.id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === repaired.id)?.state === "idle");
     assert.equal((await list()).agents.find(agent => agent.id === repaired.id)?.model, model);
+    assert.ok((await web.request<OutputSnapshot>("control.watch", { agentId: repaired.id })).events.some(event => event.text === `Resuming with OMP worker default model: ${model}`));
     await rm(join(folder, "require-model"));
     try { await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); }); }
     catch (error) {

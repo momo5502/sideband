@@ -307,6 +307,8 @@ export class AgentRunner {
         }
         if (!this.workspaceReady)
             throw new Error("Workspace setup did not complete. Launch a new agent; the existing files were preserved.");
+        if (this.config.resumeModelDefault)
+            this.record("state", `Resuming with OMP worker default model: ${this.config.resumeModelDefault}`);
         await this.startHarness();
         if (this.desiredRoom)
             await this.changeRoom(this.desiredRoom);
