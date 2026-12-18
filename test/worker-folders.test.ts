@@ -59,6 +59,11 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
     }
     await writeFile(join(folder, "require-model"), "");
     const model = "openai-codex/gpt-daybreak-blue-latest";
+    const onlineRepair = await web.request<{ id: string }>("control.launch", { machineId, name: "online-repair", harness: "omp", folder });
+    ids.push(onlineRepair.id); await until(async () => (await list()).agents.find(agent => agent.id === onlineRepair.id)?.state === "failed");
+    await action(onlineRepair.id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === onlineRepair.id)?.state === "idle");
+    assert.equal((await list()).agents.find(agent => agent.id === onlineRepair.id)?.model, model);
+    assert.ok((await web.request<OutputSnapshot>("control.watch", { agentId: onlineRepair.id })).events.some(event => event.text === `Resuming with OMP worker default model: ${model}`));
     const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", model, prompt: "GROUP ONE" }, { name: "group-two", harness: "omp", model }, { name: "group-bad", harness: "omp" }] });
     assert.equal(grouped.failed.length, 1); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
     assert.match(grouped.failed[0]!.error, /Choose an explicit model.*worker account.*provider credentials/);
