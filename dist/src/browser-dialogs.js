@@ -107,12 +107,15 @@ function NewHostAgent({ state, store, close, initial, docker }) {
     const [room, setRoom] = useState(initial?.room ?? state.joined.find(value => value.id === state.lastRoom)?.name ?? ""), [ref, setRef] = useState(initial?.ref ?? "");
     const [machine, setMachine] = useState(() => {
         const online = state.control.machines.filter(value => value.online);
-        return online.find(value => value.id === initial?.machineId)?.id ?? online.find(value => value.name === initial?.machineName)?.id ?? online.find(value => initial ? value.harnesses.includes(initial.harness) : value.harnesses.length > 0)?.id ?? online[0]?.id ?? "";
+        if (initial)
+            return online.find(value => value.id === initial.machineId)?.id ?? online.find(value => value.name === initial.machineName)?.id ?? online.find(value => value.harnesses.includes(initial.harness))?.id ?? online[0]?.id ?? "";
+        const candidates = online.filter(value => value.harnesses.length > 0);
+        return candidates.length === 1 ? candidates[0].id : "";
     });
     const selected = state.control.machines.find(value => value.online && value.id === machine);
     const initialHarness = initial?.harness ?? harnessOrder.find(value => selected?.harnesses.includes(value)) ?? "omp";
     const [name, setName] = useState(initial?.name ?? ""), [harness, setHarness] = useState(initialHarness), [model, setModel] = useState(initial?.model ?? ""), [effort, setEffort] = useState(initial?.effort ?? ""), [prompt, setPrompt] = useState(initial?.prompt ?? "");
-    const editedName = useRef(!!initial?.name), modelSelection = useRef(`${machine}:${initialHarness}`);
+    const editedName = useRef(!!initial?.name), modelSelection = useRef(`${machine}:${initialHarness}`), autoMachine = useRef(false);
     const [terminal, setTerminal] = useState(initial ? initial.terminal === true : initialHarness !== "claude"), [busy, setBusy] = useState(false), [trustBusy, setTrustBusy] = useState(false), [error, setError] = useState("");
     const [catalog, setCatalog] = useState({ models: [], at: 0 }), [groupCatalogs, setGroupCatalogs] = useState({}), [modelsBusy, setModelsBusy] = useState(false), [modelsError, setModelsError] = useState("");
     const [draftSequence, setDraftSequence] = useState(2), [drafts, setDrafts] = useState(() => {
@@ -169,7 +172,8 @@ function NewHostAgent({ state, store, close, initial, docker }) {
         setModel("");
         setEffort("");
     } }, [machine, harness]);
-    const chooseMachine = (id) => {
+    const chooseMachine = (id, automatic = false) => {
+        autoMachine.current = automatic;
         if (id !== machine) {
             setFolder("");
             setModel("");
@@ -185,12 +189,17 @@ function NewHostAgent({ state, store, close, initial, docker }) {
         setDrafts(current => current.map((draft, index) => target?.harnesses.includes(draft.harness) ? draft : { ...draft, harness: harnessOrder.find(value => target?.harnesses.includes(value) && !current.some((other, otherIndex) => otherIndex !== index && other.harness === value)) ?? harnessOrder.find(value => target?.harnesses.includes(value)) ?? "omp" }));
     };
     useEffect(() => {
-        if (machine)
-            return;
-        const candidate = state.control.machines.find(value => value.online && value.harnesses.length);
-        if (candidate)
-            chooseMachine(candidate.id);
-    }, [machine, state.control.machines]);
+        const candidates = state.control.machines.filter(value => value.online && value.harnesses.length && (launchType !== "group" || value.groupLaunch));
+        if (!machine && candidates.length === 1)
+            chooseMachine(candidates[0].id, true);
+        else if (machine && autoMachine.current && (candidates.length !== 1 || candidates[0].id !== machine)) {
+            autoMachine.current = false;
+            setMachine("");
+            setFolder("");
+            setModel("");
+            setEffort("");
+        }
+    }, [machine, launchType, state.control.machines]);
     const suggestNames = (base) => {
         const clean = base.replace(/[^a-zA-Z0-9_-]/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 48);
         if (!editedName.current)
@@ -207,10 +216,10 @@ function NewHostAgent({ state, store, close, initial, docker }) {
                         }
                         setLaunchType(value);
                         setError("");
-                        if (value === "group" && !selected?.groupLaunch) {
-                            const candidate = state.control.machines.find(value => value.online && value.groupLaunch);
-                            if (candidate)
-                                chooseMachine(candidate.id);
+                        if (value === "group" && selected && !selected.groupLaunch) {
+                            autoMachine.current = false;
+                            setMachine("");
+                            setFolder("");
                         }
                     }, children: [_jsx("option", { value: "agent", children: "Individual agent" }), _jsx("option", { value: "group", children: "Shared environment \u00B7 multiple agents" }), _jsx("option", { value: "review", children: "Docker review pair" })] }) }), _jsxs("form", { id: "agent-launch-form", onSubmit: event => {
                     event.preventDefault();

@@ -55,6 +55,7 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
       await until(async () => (await list()).agents.some(agent => agent.id === id && agent.state === "idle" && agent.canResume));
       await until(async () => (await web.request<OutputSnapshot>("control.watch", { agentId: id })).events.some(event => event.text.includes(`${canonical} FIRST`)));
       const output = await web.request<OutputSnapshot>("control.watch", { agentId: id }); assert.ok(!output.events.some(event => event.kind === "git"));
+      assert.ok(output.events.some(event => event.text === `Starting on ${worker!.machine.name}`));
       assert.equal((await list()).agents.find(agent => agent.id === id)!.folder, await realpath(folder));
     }
     await writeFile(join(folder, "require-model"), "");

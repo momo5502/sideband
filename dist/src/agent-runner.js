@@ -278,6 +278,7 @@ export class AgentRunner {
         this.store ??= await AgentStore.open(this.config.root, this.config.profile);
         await this.store.claim(this.snapshot(), this.lease, !!this.config.recover);
         this.claimed = true;
+        this.record("state", `Starting on ${this.agent.machineName}`);
         await this.client.connect();
         this.timer = setInterval(() => { void this.flush(); void this.check(); }, 200);
         // The runner registers before cloning, so a failed clone is visible and never creates an orphan.

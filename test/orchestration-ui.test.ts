@@ -22,7 +22,12 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} exist
     await runner.connect(); await runner.request("control.runner", { agent: { id: randomUUID(), name: "project", harness: "omp", machineId, machineName: "current", room: "", state: "idle", createdAt: Date.now() } });
     await assert.rejects(worker.request("control.folders", { machineId }), /authenticated web panel/);
     page = await browserPage(server, { mobile }); const p = page; await p.login(); await p.navigation(); p.click("#new-agent"); await until(() => !!p.doc.querySelector("#new-agent-dialog"));
-    await until(() => [...p.get<HTMLSelectElement>("#agent-machine").options].some(option => option.value === machineId)); p.fill("#agent-machine", machineId);
+    await until(() => {
+      const field = p.get<HTMLSelectElement>("#agent-machine"), values = [...field.options].map(option => option.value);
+      return values.includes(machineId) && values.includes(legacyId) && field.value === "";
+    });
+    assert.equal(p.get<HTMLSelectElement>("#agent-machine").value, "", "multiple workers require an explicit machine choice");
+    p.fill("#agent-machine", machineId);
     p.fill("#agent-repository", "https://example.org/old.git"); p.fill("#agent-workspace", "folder"); await until(() => !!p.doc.querySelector("#agent-folder"));
     await until(() => !p.get<HTMLButtonElement>("#browse-folders").disabled); p.click("#browse-folders"); await until(() => p.doc.querySelector("#folder-current")?.textContent === "/remote");
     p.click('[data-folder="/remote/project"]'); await until(() => p.doc.querySelector("#folder-current")?.textContent === "/remote/project");

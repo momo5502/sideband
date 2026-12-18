@@ -111,12 +111,14 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
   const [room, setRoom] = useState(initial?.room ?? state.joined.find(value => value.id === state.lastRoom)?.name ?? ""), [ref, setRef] = useState(initial?.ref ?? "");
   const [machine, setMachine] = useState(() => {
     const online = state.control.machines.filter(value => value.online);
-    return online.find(value => value.id === initial?.machineId)?.id ?? online.find(value => value.name === initial?.machineName)?.id ?? online.find(value => initial ? value.harnesses.includes(initial.harness) : value.harnesses.length > 0)?.id ?? online[0]?.id ?? "";
+    if (initial) return online.find(value => value.id === initial.machineId)?.id ?? online.find(value => value.name === initial.machineName)?.id ?? online.find(value => value.harnesses.includes(initial.harness))?.id ?? online[0]?.id ?? "";
+    const candidates = online.filter(value => value.harnesses.length > 0);
+    return candidates.length === 1 ? candidates[0]!.id : "";
   });
   const selected = state.control.machines.find(value => value.online && value.id === machine);
   const initialHarness = initial?.harness ?? harnessOrder.find(value => selected?.harnesses.includes(value)) ?? "omp";
   const [name, setName] = useState(initial?.name ?? ""), [harness, setHarness] = useState<HarnessName>(initialHarness), [model, setModel] = useState(initial?.model ?? ""), [effort, setEffort] = useState(initial?.effort ?? ""), [prompt, setPrompt] = useState(initial?.prompt ?? "");
-  const editedName = useRef(!!initial?.name), modelSelection = useRef(`${machine}:${initialHarness}`);
+  const editedName = useRef(!!initial?.name), modelSelection = useRef(`${machine}:${initialHarness}`), autoMachine = useRef(false);
   const [terminal, setTerminal] = useState(initial ? initial.terminal === true : initialHarness !== "claude"), [busy, setBusy] = useState(false), [trustBusy, setTrustBusy] = useState(false), [error, setError] = useState("");
   const [catalog, setCatalog] = useState<ModelCatalog>({ models: [], at: 0 }), [groupCatalogs, setGroupCatalogs] = useState<Partial<Record<HarnessName, ModelCatalog>>>({}), [modelsBusy, setModelsBusy] = useState(false), [modelsError, setModelsError] = useState("");
   const [draftSequence, setDraftSequence] = useState(2), [drafts, setDrafts] = useState<AgentDraft[]>(() => {
@@ -152,17 +154,20 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
   }, [launchType, groupCatalogs]);
   useEffect(() => { if (effort && modelInfo?.efforts && !modelInfo.efforts.includes(effort)) setEffort(""); }, [effort, modelInfo]);
   useEffect(() => { const key = `${machine}:${harness}`; if (modelSelection.current !== key) { modelSelection.current = key; setModel(""); setEffort(""); } }, [machine, harness]);
-  const chooseMachine = (id: string) => {
+  const chooseMachine = (id: string, automatic = false) => {
+    autoMachine.current = automatic;
     if (id !== machine) { setFolder(""); setModel(""); setEffort(""); }
     setMachine(id); const target = state.control.machines.find(value => value.id === id);
     if (!target?.harnesses.includes(harness)) { const next = harnessOrder.find(value => target?.harnesses.includes(value)) ?? "omp"; setHarness(next); setTerminal(next !== "claude"); }
     setDrafts(current => current.map((draft, index) => target?.harnesses.includes(draft.harness) ? draft : { ...draft, harness: harnessOrder.find(value => target?.harnesses.includes(value) && !current.some((other, otherIndex) => otherIndex !== index && other.harness === value)) ?? harnessOrder.find(value => target?.harnesses.includes(value)) ?? "omp" }));
   };
   useEffect(() => {
-    if (machine) return;
-    const candidate = state.control.machines.find(value => value.online && value.harnesses.length);
-    if (candidate) chooseMachine(candidate.id);
-  }, [machine, state.control.machines]);
+    const candidates = state.control.machines.filter(value => value.online && value.harnesses.length && (launchType !== "group" || value.groupLaunch));
+    if (!machine && candidates.length === 1) chooseMachine(candidates[0]!.id, true);
+    else if (machine && autoMachine.current && (candidates.length !== 1 || candidates[0]!.id !== machine)) {
+      autoMachine.current = false; setMachine(""); setFolder(""); setModel(""); setEffort("");
+    }
+  }, [machine, launchType, state.control.machines]);
   const suggestNames = (base: string) => {
     const clean = base.replace(/[^a-zA-Z0-9_-]/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 48);
     if (!editedName.current) setName(clean);
@@ -172,7 +177,7 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
   return <Modal id="new-agent-dialog" open onOpenChange={open => { if (!open && !busy && !trustBusy) close(); }} title="New agent" description={launchType === "group" ? "Prepare one environment, then launch independent agents in the same checkout." : "Choose a machine, harness and workspace. Your agent stays available for new work."}>
     <Field label="Launch type" htmlFor="agent-type"><select id="agent-type" className="select" value={launchType} disabled={busy || trustBusy || locked} onChange={event => {
       const value = event.target.value; if (value === "review") { docker(); return; } setLaunchType(value as "agent" | "group"); setError("");
-      if (value === "group" && !selected?.groupLaunch) { const candidate = state.control.machines.find(value => value.online && value.groupLaunch); if (candidate) chooseMachine(candidate.id); }
+      if (value === "group" && selected && !selected.groupLaunch) { autoMachine.current = false; setMachine(""); setFolder(""); }
     }}><option value="agent">Individual agent</option><option value="group">Shared environment · multiple agents</option><option value="review">Docker review pair</option></select></Field>
     <form id="agent-launch-form" onSubmit={event => {
       event.preventDefault(); if (busy || trustBusy || !selected || !canRun || source === "folder" && (!selected.folders || !folder)) return; setBusy(true); setError("");
