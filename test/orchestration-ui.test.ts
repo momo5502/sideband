@@ -280,6 +280,15 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} works
     p.click(p.button("Launch again…")); await until(() => !!p.doc.querySelector("#new-agent-dialog"));
     assert.equal(p.get<HTMLSelectElement>("#agent-machine").value, migratedMachineId, "a pre-migration machine id selects the current machine by name");
     assert.equal(p.get<HTMLInputElement>("#agent-repository").value, "https://example.org/_tools.git"); assert.equal(p.get<HTMLInputElement>("#agent-name").value, "tools"); assert.equal(p.get<HTMLTextAreaElement>("#launch-prompt").value, "Initial task"); p.click(p.button("Cancel"));
+    await migratedWorker.close(); await worker.connect(); await offline.connect();
+    const fallbackA = randomUUID(), fallbackB = randomUUID();
+    await worker.request("control.worker", { machine: { id: fallbackA, name: "other-a", platform: "test", harnesses: ["omp"] } });
+    await offline.request("control.worker", { machine: { id: fallbackB, name: "other-b", platform: "test", harnesses: ["omp"] } });
+    p.click(p.button("Launch again…")); await until(() => !!p.doc.querySelector("#new-agent-dialog")); await until(() => {
+      const field = p.get<HTMLSelectElement>("#agent-machine"), values = [...field.options].map(option => option.value);
+      return values.includes(fallbackA) && values.includes(fallbackB) && field.value === "";
+    });
+    p.click(p.button("Cancel"));
     agent!.error = undefined;
     agent!.state = "idle"; agent!.canResume = true; await publish(); await until(() => !p.get<HTMLTextAreaElement>("#agent-prompt").disabled);
     p.fill("#agent-prompt", "Keep $(this) literal\nand preserve newlines"); p.key("#agent-prompt", "Enter");

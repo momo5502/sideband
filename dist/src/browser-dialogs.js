@@ -108,7 +108,7 @@ function NewHostAgent({ state, store, close, initial, docker }) {
     const [machine, setMachine] = useState(() => {
         const online = state.control.machines.filter(value => value.online);
         if (initial)
-            return online.find(value => value.id === initial.machineId)?.id ?? online.find(value => value.name === initial.machineName)?.id ?? online.find(value => value.harnesses.includes(initial.harness))?.id ?? online[0]?.id ?? "";
+            return online.find(value => value.id === initial.machineId)?.id ?? online.find(value => value.name === initial.machineName)?.id ?? "";
         const candidates = online.filter(value => value.harnesses.length > 0);
         return candidates.length === 1 ? candidates[0].id : "";
     });
