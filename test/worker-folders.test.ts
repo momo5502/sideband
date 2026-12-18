@@ -38,6 +38,7 @@ test("agents use external folders in place, share explicitly, recover sessions a
   await writeFile(fixture, `import{createInterface}from'node:readline';import{mkdir,appendFile,readFile}from'node:fs/promises';import{join}from'node:path';
 if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}if(process.argv.includes('--no-session')){process.stderr.write('SIDEBAND_MODELS {"models":[]}\\n');process.exit(0);}
 const args=process.argv,sessions=args[args.indexOf('--session-dir')+1],file=join(sessions,'history');await mkdir(sessions,{recursive:true});
+if(args[args.indexOf('--model')+1]==='broken'){process.stderr.write('No default model selected.\\n');process.exit(1);}
 const out=v=>console.log(JSON.stringify(v));if(args.includes('--resume'))out({type:'notice',message:'RESTORED '+await readFile(file,'utf8')});out({type:'ready'});
 let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{q=q.then(async()=>{const v=JSON.parse(line);out({type:'response',id:v.id,success:true,data:v.type==='get_state'?{sessionFile:file,isStreaming:false}:{}});if(v.type==='prompt'){await appendFile(file,v.message+'\\n');out({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:process.cwd()+' '+v.message}});out({type:'agent_end',isTerminal:true});}});}).on('close',()=>{q.finally(()=>process.exit(0));});`);
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0, statusPort: 0 }), profile = { server: `127.0.0.1:${server.port}`, password: server.password }, origin = `http://127.0.0.1:${server.statusPort}`;
@@ -56,8 +57,9 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
       const output = await web.request<OutputSnapshot>("control.watch", { agentId: id }); assert.ok(!output.events.some(event => event.kind === "git"));
       assert.equal((await list()).agents.find(agent => agent.id === id)!.folder, await realpath(folder));
     }
-    const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", prompt: "GROUP ONE" }, { name: "group-two", harness: "omp" }] });
-    assert.equal(grouped.failed.length, 0); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
+    const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", prompt: "GROUP ONE" }, { name: "group-two", harness: "omp" }, { name: "group-bad", harness: "omp", model: "broken" }] });
+    assert.equal(grouped.failed.length, 1); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
+    assert.match(grouped.failed[0]!.error, /Choose an explicit model.*worker account.*provider credentials/);
     try { await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); }); }
     catch (error) {
       const snapshot = await list(), states = snapshot.agents.filter(agent => grouped.launched.some(value => value.id === agent.id)).map(agent => ({ id: agent.id, state: agent.state, canResume: agent.canResume, error: agent.error }));

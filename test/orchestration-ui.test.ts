@@ -51,10 +51,12 @@ test("shared environment launch sends one checkout to arbitrary independent agen
   });
   try {
     await worker.connect(); await worker.request("control.worker", { machine: { id: machineId, name: "shared", platform: "linux", terminal: "tmux", harnesses: ["claude", "omp", "codex"] } }); await worker.request("control.features", { folders: true, groupLaunch: true });
+    await worker.request("control.models", { harness: "omp", catalog: { at: 1, models: [{ id: "openai/default", label: "Worker default", isDefault: true }] } });
     page = await browserPage(server); const p = page; await p.login(); await p.navigation(); p.click("#new-agent"); await until(() => !!p.doc.querySelector("#new-agent-dialog"));
     p.fill("#agent-type", "group"); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 2);
     p.fill("#agent-repository", "https://example.org/shared.git"); p.fill("#launch-ref", "main");
     p.fill("#group-name-0", "shared-claude"); p.fill("#group-name-1", "shared-omp");
+    await until(() => p.get<HTMLInputElement>("#group-model-1").value === "openai/default");
     p.fill("#group-prompt-0", "Review changes"); p.fill("#group-prompt-1", "Implement changes");
     p.click("#add-shared-agent"); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 3);
     const third = [...p.doc.querySelectorAll<HTMLElement>('[aria-label^="Agent "]')].at(-1)!;
@@ -63,6 +65,7 @@ test("shared environment launch sends one checkout to arbitrary independent agen
     const first = commands[0]!, firstAgents = first.params.agents as { spec: Record<string, unknown> }[];
     assert.equal(firstAgents.length, 3); assert.ok(firstAgents.every(value => value.spec.repository === "https://example.org/shared.git" && value.spec.ref === "main"));
     assert.deepEqual(firstAgents.map(value => value.spec.name), ["shared-claude", "shared-omp", "shared-codex"]);
+    assert.equal(firstAgents[1]!.spec.model, "openai/default");
     assert.match(p.get("#launch-error").textContent!, /shared-omp.*Synthetic Claude startup failure/);
     assert.equal(p.get<HTMLInputElement>("#group-name-1").value, "shared-omp"); assert.equal(p.get<HTMLSelectElement>("#agent-machine").disabled, true);
     p.submit("#agent-launch-form"); await until(() => commands.length === 2 && !p.doc.querySelector("#new-agent-dialog"));

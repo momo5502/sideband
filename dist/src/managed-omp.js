@@ -22,6 +22,7 @@ export class ManagedOmp {
     nextId = 0;
     stopping = false;
     failed;
+    startupHint = "";
     readyResolve;
     readyReject;
     sessionFile;
@@ -66,11 +67,15 @@ export class ManagedOmp {
             }
         });
         child.stderr.setEncoding("utf8");
-        child.stderr.on("data", (chunk) => this.host.event("stderr", chunk));
+        child.stderr.on("data", (chunk) => {
+            if (chunk.includes("No default model selected"))
+                this.startupHint = " Choose an explicit model and ensure the worker account has provider credentials.";
+            this.host.event("stderr", chunk);
+        });
         child.stdin.on("error", error => this.fail(error));
         child.on("error", error => { this.fail(error); this.host.exit(error); });
         child.on("exit", (code, signal) => {
-            this.fail(new Error(`OMP exited (${signal ?? code}).`));
+            this.fail(new Error(`OMP exited (${signal ?? code}).${this.startupHint}`));
             if (!this.stopping)
                 this.host.exit(this.failed);
         });

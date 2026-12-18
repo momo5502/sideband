@@ -29,6 +29,7 @@ export class ManagedOmp {
   private nextId = 0;
   private stopping = false;
   private failed?: Error;
+  private startupHint = "";
   private readyResolve?: () => void;
   private readyReject?: (error: Error) => void;
   sessionFile?: string;
@@ -52,11 +53,14 @@ export class ManagedOmp {
       }
       if (Buffer.byteLength(buffer) > 2 * 1024 * 1024) { this.fail(new Error("OMP output frame is too large.")); terminateTree(child); }
     });
-    child.stderr.setEncoding("utf8"); child.stderr.on("data", (chunk: string) => this.host.event("stderr", chunk));
+    child.stderr.setEncoding("utf8"); child.stderr.on("data", (chunk: string) => {
+      if (chunk.includes("No default model selected")) this.startupHint = " Choose an explicit model and ensure the worker account has provider credentials.";
+      this.host.event("stderr", chunk);
+    });
     child.stdin.on("error", error => this.fail(error));
     child.on("error", error => { this.fail(error); this.host.exit(error); });
     child.on("exit", (code, signal) => {
-      this.fail(new Error(`OMP exited (${signal ?? code}).`));
+      this.fail(new Error(`OMP exited (${signal ?? code}).${this.startupHint}`));
       if (!this.stopping) this.host.exit(this.failed);
     });
     const timer = setTimeout(() => this.readyReject?.(new Error("OMP startup timed out.")), STARTUP_TIMEOUT_MS);

@@ -291,6 +291,14 @@ export class AgentRunner {
             }
         });
     }
+    async waitForStartup() {
+        if (!this.config.awaitStartup)
+            return false;
+        await this.operations;
+        if (this.agent.state === "failed")
+            throw new Error(this.agent.error ?? "Harness startup failed.");
+        return true;
+    }
     async restore() {
         if (this.desired !== "running") {
             this.state("stopped");
@@ -608,15 +616,22 @@ export async function runAgentRunner() {
             throw new Error("Runner bootstrap is too large.");
     }
     let runner;
+    let registered = false;
     try {
         runner = await AgentRunner.create(JSON.parse(input));
         process.once("SIGINT", () => { void runner?.close(); });
         process.once("SIGTERM", () => { void runner?.close(); });
         await runner.start();
-        process.send?.({ type: "runner.ready" });
+        if (process.connected)
+            process.send?.({ type: "runner.ready" });
+        registered = true;
+        const started = await runner.waitForStartup();
+        if (started && process.connected)
+            process.send?.({ type: "runner.started" });
     }
     catch (error) {
-        process.send?.({ type: "runner.error", error: errorText(error) });
+        if (process.connected)
+            process.send?.({ type: registered ? "runner.startup_error" : "runner.error", error: errorText(error) });
         await runner?.close();
         throw error;
     }

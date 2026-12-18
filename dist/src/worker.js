@@ -1,4 +1,4 @@
-import { INSTALL_TIMEOUT_MS, STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.js";
+import { HANDSHAKE_TIMEOUT_MS, INSTALL_TIMEOUT_MS, STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.js";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname, homedir, platform } from "node:os";
 import { resolve, join } from "node:path";
@@ -657,13 +657,13 @@ export class Worker {
                 const environment = JSON.stringify({ repository: checked[0].spec.repository, folder: checked[0].spec.folder, ref: checked[0].spec.ref, room: checked[0].spec.room });
                 if (!checked.every(row => JSON.stringify({ repository: row.spec.repository, folder: row.spec.folder, ref: row.spec.ref, room: row.spec.room }) === environment))
                     throw new Error("Shared-workspace agents must use one environment.");
-                const workspace = await this.sharedWorkspace(groupId, checked[0].spec), results = [];
-                for (const row of checked) {
+                const workspace = await this.sharedWorkspace(groupId, checked[0].spec);
+                const results = await Promise.all(checked.map(async (row) => {
                     try {
                         let launched = this.launches.get(row.id);
                         if (!launched) {
                             const spec = row.spec.folder ? { ...row.spec, folder: workspace } : row.spec;
-                            const config = { profile: this.options.profile, id: row.id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec,
+                            const config = { profile: this.options.profile, id: row.id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, awaitStartup: true,
                                 ...(spec.folder ? {} : { workspace, workspacePrepared: true }), omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry };
                             launched = this.spawnRunner(config);
                             this.launches.set(row.id, launched);
@@ -671,12 +671,12 @@ export class Worker {
                                 this.launches.delete(this.launches.keys().next().value);
                         }
                         await launched;
-                        results.push({ id: row.id });
+                        return { id: row.id };
                     }
                     catch (error) {
-                        results.push({ id: row.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." });
+                        return { id: row.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." };
                     }
-                }
+                }));
                 await this.client.request("control.reply", { id: command.id, result: { groupId, results } });
                 return;
             }
@@ -816,8 +816,47 @@ export class Worker {
         return { pairId: config.pairId, primaryId: config.agents[0].id, secondaryId: config.agents[1].id };
     }
     async spawnRunner(config) {
-        await this.spawnController(config, "agent-runner");
+        if (config.awaitStartup)
+            await this.spawnStartupController(config);
+        else
+            await this.spawnController(config, "agent-runner");
         return { id: config.id };
+    }
+    async spawnStartupController(config) {
+        await new Promise((resolvePromise, reject) => {
+            const child = spawn(process.execPath, [this.options.entry, "agent-runner"], { detached: true, windowsHide: true, stdio: ["pipe", "ignore", "ignore", "ipc"] });
+            let registered = false, settled = false;
+            let timer = setTimeout(() => { child.kill(); finish(new Error("Runner registration timed out. Check the server connection.")); }, STARTUP_TIMEOUT_MS);
+            const finish = (error) => {
+                if (settled)
+                    return;
+                settled = true;
+                clearTimeout(timer);
+                if (child.connected)
+                    child.disconnect();
+                child.unref();
+                error ? reject(error) : resolvePromise();
+            };
+            child.once("error", finish);
+            child.stdin.once("error", finish);
+            child.once("exit", () => finish(registered ? new Error("Harness exited during startup.") : new Error("Runner exited before registration.")));
+            child.on("message", (message) => {
+                if (!message || typeof message !== "object" || !("type" in message) || typeof message.type !== "string")
+                    return;
+                if (message.type === "runner.ready" && !registered) {
+                    registered = true;
+                    clearTimeout(timer);
+                    timer = setTimeout(() => finish(), HANDSHAKE_TIMEOUT_MS);
+                }
+                else if (message.type === "runner.started")
+                    finish();
+                else if (message.type === "runner.error" || message.type === "runner.startup_error") {
+                    const error = "error" in message && typeof message.error === "string" ? message.error : "Harness startup failed.";
+                    finish(new Error(error));
+                }
+            });
+            child.once("spawn", () => { child.stdin.end(JSON.stringify(config)); });
+        });
     }
     async spawnController(config, command) {
         await new Promise((resolvePromise, reject) => {

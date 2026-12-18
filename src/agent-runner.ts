@@ -16,7 +16,7 @@ import { ManagedClaude } from "./managed-claude.js";
 import { terminateTree } from "./process-tree.js";
 import { existingFolder } from "./worker-folders.js";
 
-export type RunnerConfig = { profile: ConnectionProfile; id: string; machineId: string; machineName: string; root: string; spec: unknown; workspace?: string; workspacePrepared?: boolean; omp: Executable; codex?: Executable; claude?: Executable; pi?: Executable; entry?: string; recover?: boolean };
+export type RunnerConfig = { profile: ConnectionProfile; id: string; machineId: string; machineName: string; root: string; spec: unknown; workspace?: string; workspacePrepared?: boolean; awaitStartup?: boolean; omp: Executable; codex?: Executable; claude?: Executable; pi?: Executable; entry?: string; recover?: boolean };
 export type AgentExecution = { prepare(): Promise<void>; harness(host: OmpHost): ManagedHarness; action(method: string): Promise<unknown>; cancel(): void };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : "Operation failed.").slice(0, 2048);
 
@@ -200,6 +200,12 @@ export class AgentRunner {
         await this.publishState();
       }
     });
+  }
+  async waitForStartup(): Promise<boolean> {
+    if (!this.config.awaitStartup) return false;
+    await this.operations;
+    if (this.agent.state === "failed") throw new Error(this.agent.error ?? "Harness startup failed.");
+    return true;
   }
   private async restore(): Promise<void> {
     if (this.desired !== "running") { this.state("stopped"); await this.checkpoint(); return; }
@@ -385,12 +391,14 @@ export async function runAgentRunner(): Promise<void> {
   let input = "";
   for await (const chunk of process.stdin) { input += chunk.toString(); if (Buffer.byteLength(input) > 64 * 1024) throw new Error("Runner bootstrap is too large."); }
   let runner: AgentRunner | undefined;
+  let registered = false;
   try {
     runner = await AgentRunner.create(JSON.parse(input));
     process.once("SIGINT", () => { void runner?.close(); }); process.once("SIGTERM", () => { void runner?.close(); });
-    await runner.start(); process.send?.({ type: "runner.ready" });
+    await runner.start(); if (process.connected) process.send?.({ type: "runner.ready" }); registered = true;
+    const started = await runner.waitForStartup(); if (started && process.connected) process.send?.({ type: "runner.started" });
   } catch (error) {
-    process.send?.({ type: "runner.error", error: errorText(error) });
+    if (process.connected) process.send?.({ type: registered ? "runner.startup_error" : "runner.error", error: errorText(error) });
     await runner?.close(); throw error;
   }
 }

@@ -103,7 +103,7 @@ function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceSt
     </form>
   </Modal>;
 }
-type AgentDraft = { key: number; name: string; autoName: boolean; harness: HarnessName; model: string; effort: string; prompt: string; terminal: boolean };
+type AgentDraft = { key: number; name: string; autoName: boolean; harness: HarnessName; model: string; autoModel: boolean; effort: string; prompt: string; terminal: boolean };
 function NewHostAgent({ state, store, close, initial, docker }: { state: WorkspaceState; store: BrowserWorkspace; close(): void; initial?: ManagedAgent; docker():void }) {
   const harnessOrder = ["omp", "claude", "codex", "pi"] as const;
   const [launchType, setLaunchType] = useState<"agent" | "group">("agent");
@@ -118,10 +118,10 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
   const [name, setName] = useState(initial?.name ?? ""), [harness, setHarness] = useState<HarnessName>(initialHarness), [model, setModel] = useState(initial?.model ?? ""), [effort, setEffort] = useState(initial?.effort ?? ""), [prompt, setPrompt] = useState(initial?.prompt ?? "");
   const editedName = useRef(!!initial?.name), modelSelection = useRef(`${machine}:${initialHarness}`);
   const [terminal, setTerminal] = useState(initial ? initial.terminal === true : initialHarness !== "claude"), [busy, setBusy] = useState(false), [trustBusy, setTrustBusy] = useState(false), [error, setError] = useState("");
-  const [catalog, setCatalog] = useState<ModelCatalog>({ models: [], at: 0 }), [modelsBusy, setModelsBusy] = useState(false), [modelsError, setModelsError] = useState("");
+  const [catalog, setCatalog] = useState<ModelCatalog>({ models: [], at: 0 }), [groupCatalogs, setGroupCatalogs] = useState<Partial<Record<HarnessName, ModelCatalog>>>({}), [modelsBusy, setModelsBusy] = useState(false), [modelsError, setModelsError] = useState("");
   const [draftSequence, setDraftSequence] = useState(2), [drafts, setDrafts] = useState<AgentDraft[]>(() => {
     const available = harnessOrder.filter(value => selected?.harnesses.includes(value)), first = available.includes("claude") ? "claude" : available[0] ?? "omp", second = available.includes("omp") && first !== "omp" ? "omp" : available.find(value => value !== first) ?? first;
-    return [{ key: 0, name: "", autoName: true, harness: first, model: "", effort: "", prompt: "", terminal: false }, { key: 1, name: "", autoName: true, harness: second, model: "", effort: "", prompt: "", terminal: false }];
+    return [{ key: 0, name: "", autoName: true, harness: first, model: "", autoModel: true, effort: "", prompt: "", terminal: false }, { key: 1, name: "", autoName: true, harness: second, model: "", autoModel: true, effort: "", prompt: "", terminal: false }];
   });
   const [groupId, setGroupId] = useState(""), [launchedNames, setLaunchedNames] = useState<string[]>([]);
   const locked = !!groupId, canRun = launchType === "group" ? !!selected?.groupLaunch && drafts.every(draft => selected.harnesses.includes(draft.harness)) : !!selected?.harnesses.includes(harness);
@@ -134,6 +134,22 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
     if (launchType === "agent" && selected?.harnesses.includes(harness)) void store.models(selected.id, harness).then(value => { if (current) setCatalog(value); }).catch(() => { if (current) setModelsError("Model suggestions are unavailable. Enter a model ID or use the harness default."); });
     return () => { current = false; };
   }, [launchType, selected?.id, selected?.models?.[harness]?.at, harness, store]);
+  const groupHarnesses = [...new Set(drafts.map(draft => draft.harness))], groupHarnessKey = groupHarnesses.join(",");
+  useEffect(() => {
+    let current = true; setGroupCatalogs({});
+    if (launchType === "group" && selected) void Promise.all(groupHarnesses.map(async harness => [harness, await store.models(selected.id, harness)] as const))
+      .then(entries => { if (current) setGroupCatalogs(Object.fromEntries(entries)); }).catch(() => {});
+    return () => { current = false; };
+  }, [launchType, selected?.id, groupHarnessKey, store]);
+  useEffect(() => {
+    if (launchType !== "group") return;
+    setDrafts(current => current.map(draft => {
+      if (!draft.autoModel || draft.model) return draft;
+      const available = groupCatalogs[draft.harness]?.models ?? [];
+      const suggestion = available.find(model => model.isDefault)?.id ?? (draft.harness === "omp" ? daybreakModel(available) : "");
+      return suggestion ? { ...draft, model: suggestion } : draft;
+    }));
+  }, [launchType, groupCatalogs]);
   useEffect(() => { if (effort && modelInfo?.efforts && !modelInfo.efforts.includes(effort)) setEffort(""); }, [effort, modelInfo]);
   useEffect(() => { const key = `${machine}:${harness}`; if (modelSelection.current !== key) { modelSelection.current = key; setModel(""); setEffort(""); } }, [machine, harness]);
   const chooseMachine = (id: string) => {
@@ -188,12 +204,12 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
         {canRun && harness === "claude" && native && terminal && source !== "folder" && selected && <ClaudeTrust key={selected.id} machine={selected} store={store} onBusyChange={setTrustBusy}/>}
         <Field label="What should it work on?" htmlFor="launch-prompt"><textarea id="launch-prompt" className="textarea" rows={3} maxLength={16000} value={prompt} onChange={event => setPrompt(event.target.value)} placeholder="Give it a task, or leave this empty and send instructions later."/></Field>
       </> : <>
-        <div className="flex items-center justify-between mb-3 mt-4"><div><h3>Agents</h3><p className="field-hint">Independent lifecycle; one shared working tree.</p></div><Button id="add-shared-agent" disabled={locked || drafts.length >= 8 || !selected?.harnesses.length} onClick={() => { const key = draftSequence; setDraftSequence(value => value + 1); const next = harnessOrder.find(value => selected?.harnesses.includes(value) && !drafts.some(draft => draft.harness === value)) ?? harnessOrder.find(value => selected?.harnesses.includes(value)) ?? "omp"; setDrafts(current => [...current, { key, name: `agent-${next}-${key + 1}`, autoName: true, harness: next, model: "", effort: "", prompt: "", terminal: false }]); }}><Plus size={14}/>Add agent</Button></div>
+        <div className="flex items-center justify-between mb-3 mt-4"><div><h3>Agents</h3><p className="field-hint">Independent lifecycle; one shared working tree.</p></div><Button id="add-shared-agent" disabled={locked || drafts.length >= 8 || !selected?.harnesses.length} onClick={() => { const key = draftSequence; setDraftSequence(value => value + 1); const next = harnessOrder.find(value => selected?.harnesses.includes(value) && !drafts.some(draft => draft.harness === value)) ?? harnessOrder.find(value => selected?.harnesses.includes(value)) ?? "omp"; setDrafts(current => [...current, { key, name: `agent-${next}-${key + 1}`, autoName: true, harness: next, model: "", autoModel: true, effort: "", prompt: "", terminal: false }]); }}><Plus size={14}/>Add agent</Button></div>
         {launchedNames.length > 0 && <p className="field-hint mb-3">Already launched: {launchedNames.join(", ")}</p>}
         {drafts.map((draft, index) => <section key={draft.key} className="setup-box mb-3" aria-label={`Agent ${index + 1}`}>
           <div className="flex items-center justify-between mb-3"><strong>Agent {index + 1}</strong>{drafts.length > 2 && !locked && <Button variant="ghost" onClick={() => setDrafts(current => current.filter(value => value.key !== draft.key))}>Remove</Button>}</div>
-          <div className="form-grid"><Field label="Name" htmlFor={`group-name-${draft.key}`}><input id={`group-name-${draft.key}`} className="input" required maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" value={draft.name} onChange={event => updateDraft(draft.key, { name: event.target.value, autoName: false })}/></Field><Field label="Harness" htmlFor={`group-harness-${draft.key}`}><select id={`group-harness-${draft.key}`} className="select" value={draft.harness} onChange={event => updateDraft(draft.key, { harness: event.target.value as HarnessName, terminal: false })}>{harnessOrder.map(value => <option key={value} value={value} disabled={!selected?.harnesses.includes(value)}>{value === "omp" ? "OMP" : value === "claude" ? "Claude" : value === "pi" ? "PI" : "Codex"}</option>)}</select></Field></div>
-          <div className="form-grid"><Field label="Model" htmlFor={`group-model-${draft.key}`}><input id={`group-model-${draft.key}`} className="input" maxLength={256} value={draft.model} onChange={event => updateDraft(draft.key, { model: event.target.value })} placeholder="Harness default"/></Field><Field label="Reasoning effort" htmlFor={`group-effort-${draft.key}`}><input id={`group-effort-${draft.key}`} className="input" maxLength={32} value={draft.effort} onChange={event => updateDraft(draft.key, { effort: event.target.value })} placeholder="Harness default"/></Field></div>
+          <div className="form-grid"><Field label="Name" htmlFor={`group-name-${draft.key}`}><input id={`group-name-${draft.key}`} className="input" required maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" value={draft.name} onChange={event => updateDraft(draft.key, { name: event.target.value, autoName: false })}/></Field><Field label="Harness" htmlFor={`group-harness-${draft.key}`}><select id={`group-harness-${draft.key}`} className="select" value={draft.harness} onChange={event => updateDraft(draft.key, { harness: event.target.value as HarnessName, model: "", autoModel: true, effort: "", terminal: false })}>{harnessOrder.map(value => <option key={value} value={value} disabled={!selected?.harnesses.includes(value)}>{value === "omp" ? "OMP" : value === "claude" ? "Claude" : value === "pi" ? "PI" : "Codex"}</option>)}</select></Field></div>
+          <div className="form-grid"><Field label="Model" htmlFor={`group-model-${draft.key}`} hint={groupCatalogs[draft.harness]?.models.length ? "Select an available model or enter an exact ID. OMP requires a model when its worker account has no default." : "Harness default. Configure this worker account or enter an exact model ID."}><input id={`group-model-${draft.key}`} className="input" maxLength={256} list={`group-models-${draft.key}`} value={draft.model} onChange={event => updateDraft(draft.key, { model: event.target.value, autoModel: false, effort: "" })} placeholder="Harness default"/><datalist id={`group-models-${draft.key}`}>{(groupCatalogs[draft.harness]?.models ?? []).map(model => <option key={model.id} value={model.id}>{model.label}{model.isDefault ? " (default)" : ""}</option>)}</datalist></Field><Field label="Reasoning effort" htmlFor={`group-effort-${draft.key}`}><input id={`group-effort-${draft.key}`} className="input" maxLength={32} value={draft.effort} onChange={event => updateDraft(draft.key, { effort: event.target.value })} placeholder="Harness default"/></Field></div>
           <Field label="Initial instructions" htmlFor={`group-prompt-${draft.key}`}><textarea id={`group-prompt-${draft.key}`} className="textarea" rows={2} maxLength={16000} value={draft.prompt} onChange={event => updateDraft(draft.key, { prompt: event.target.value })} placeholder="Optional task for this agent."/></Field>
           <label className="flex items-center gap-2"><input type="checkbox" checked={draft.terminal} disabled={!selected?.terminal || selected.terminal === "none" || draft.harness === "claude" && selected.platform !== "win32" && selected.terminal !== "tmux"} onChange={event => updateDraft(draft.key, { terminal: event.target.checked })}/>Open locally on the machine</label>
         </section>)}
