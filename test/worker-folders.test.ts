@@ -36,7 +36,7 @@ test("agents use external folders in place, share explicitly, recover sessions a
   const directory = await mkdtemp(join(tmpdir(), "sideband-existing-folder-")), root = join(directory, "agents"), folder = join(directory, "project & literal"), other = join(directory, "other"), fixture = join(directory, "omp.mjs");
   await mkdir(folder); await mkdir(other); await writeFile(join(folder, "keep.txt"), "original"); const mode = (await stat(folder)).mode;
   await writeFile(fixture, `import{createInterface}from'node:readline';import{mkdir,appendFile,readFile}from'node:fs/promises';import{existsSync}from'node:fs';import{join}from'node:path';
-if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}if(process.argv.includes('--no-session')){process.stderr.write('SIDEBAND_MODELS {"models":[{"provider":"openai-codex","id":"gpt-daybreak-blue-latest","isDefault":true}]}\\n');process.exit(0);}
+if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}if(process.argv.includes('--no-session')){process.stderr.write('SIDEBAND_MODELS {"models":[{"provider":"openai-codex","id":"gpt-daybreak-blue-latest"}]}\\n');process.exit(0);}
 const args=process.argv,sessions=args[args.indexOf('--session-dir')+1],file=join(sessions,'history');await mkdir(sessions,{recursive:true});
 if(existsSync(join(process.cwd(),'require-model'))&&!args.includes('--model')){process.stderr.write('No default model selected.\\n');process.exit(1);}
 const out=v=>console.log(JSON.stringify(v));if(args.includes('--resume'))out({type:'notice',message:'RESTORED '+await readFile(file,'utf8')});out({type:'ready'});
@@ -57,21 +57,15 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
       const output = await web.request<OutputSnapshot>("control.watch", { agentId: id }); assert.ok(!output.events.some(event => event.kind === "git"));
       assert.ok(output.events.some(event => event.text === `Starting on ${worker!.machine.name}`));
       assert.equal((await list()).agents.find(agent => agent.id === id)!.folder, await realpath(folder));
+      await action(id, "stop"); await until(async () => (await list()).agents.find(agent => agent.id === id)?.state === "stopped");
+      await action(id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === id)?.state === "idle");
     }
     await writeFile(join(folder, "require-model"), "");
     const model = "openai-codex/gpt-daybreak-blue-latest";
-    const onlineRepair = await web.request<{ id: string }>("control.launch", { machineId, name: "online-repair", harness: "omp", folder });
-    ids.push(onlineRepair.id); await until(async () => (await list()).agents.find(agent => agent.id === onlineRepair.id)?.state === "failed");
-    await action(onlineRepair.id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === onlineRepair.id)?.state === "idle");
-    assert.equal((await list()).agents.find(agent => agent.id === onlineRepair.id)?.model, model);
-    assert.ok((await web.request<OutputSnapshot>("control.watch", { agentId: onlineRepair.id })).events.some(event => event.text === `Resuming with OMP worker default model: ${model}`));
     const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", model, prompt: "GROUP ONE" }, { name: "group-two", harness: "omp", model }, { name: "group-bad", harness: "omp" }] });
     assert.equal(grouped.failed.length, 1); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
     assert.match(grouped.failed[0]!.error, /Choose an explicit model.*worker account.*provider credentials/);
-    const repaired = (await list()).agents.find(agent => agent.name === "group-bad")!; ids.push(repaired.id);
-    await action(repaired.id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === repaired.id)?.state === "idle");
-    assert.equal((await list()).agents.find(agent => agent.id === repaired.id)?.model, model);
-    assert.ok((await web.request<OutputSnapshot>("control.watch", { agentId: repaired.id })).events.some(event => event.text === `Resuming with OMP worker default model: ${model}`));
+    const failed = (await list()).agents.find(agent => agent.name === "group-bad")!; ids.push(failed.id);
     await rm(join(folder, "require-model"));
     try { await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); }); }
     catch (error) {

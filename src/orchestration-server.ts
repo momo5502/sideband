@@ -521,18 +521,6 @@ export class OrchestrationServer {
       if (action === "dispose" && agent?.persistent) action = "archive";
       if(agent?.review&&["stop","resume","archive"].includes(action))return this.reviewAction(agent,action);
       if(agent?.review&&action==="room")throw new Error("Docker reviewers share their launch room. Launch a new pair to select another room.");
-      if (action === "resume" && agent?.persistent && agent.harness === "omp" && !agent.model && this.online(this.runners.get(id))) {
-        const worker = this.workers.get(agent.machineId), machine = this.machines.get(agent.machineId);
-        if (!this.online(worker) || !machine) throw new Error("Bring this agent's worker online before repairing its OMP model.");
-        let model = machine.models?.omp?.models.find(value => value.isDefault)?.id;
-        if (!model) {
-          await this.dispatch(worker, "models", { harness: "omp" });
-          model = machine.models?.omp?.models.find(value => value.isDefault)?.id;
-        }
-        if (!model) throw new Error("OMP did not expose a usable default model to the Sideband worker. Restart the worker from the same account and terminal where OMP works, or launch a replacement with an explicit model.");
-        await this.dispatch(worker, "retire", { id });
-        return this.dispatch(worker, "resume", { id, modelDefault: model });
-      }
       if (agent && ["stop", "archive", "dispose"].includes(action)) await this.disableRoomAccess(id);
       if (action === "archive") {
         if (!agent?.persistent) throw new Error("Restart this agent with a persistence-enabled runner before archiving it.");

@@ -1,10 +1,10 @@
-import { HANDSHAKE_TIMEOUT_MS, INSTALL_TIMEOUT_MS, STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS } from "./timeouts.js";
+import { HANDSHAKE_TIMEOUT_MS, INSTALL_TIMEOUT_MS, STARTUP_TIMEOUT_MS, REQUEST_TIMEOUT_MS } from "./timeouts.js";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname, homedir, platform } from "node:os";
 import { resolve, join } from "node:path";
 import { spawn } from "node:child_process";
 import { mkdir, rm, stat } from "node:fs/promises";
-import { AgentStore, leaseIsLive, processAlive, processStamp, type Lease, type SavedAgent } from "./persistence.js";
+import { AgentStore, leaseIsLive, processStamp, type Lease, type SavedAgent } from "./persistence.js";
 import { runUpdateCommand } from "./update-runtime.js";
 import { RoomClient, type ConnectionChange } from "./room-client.js";
 import { launchSpec, type ControlCommand, type Machine, type ManagedAgent } from "./orchestration-protocol.js";
@@ -276,7 +276,7 @@ export class Worker {
     });
     return this.inventory;
   }
-  private resume(id: string, requestedDefault?: string): Promise<object> {
+  private resume(id: string): Promise<object> {
     const existing = this.recovering.get(id); if (existing) return existing;
     const operation = (async () => {
       let record = this.store!.get(id); if (!record) throw new Error("No saved session exists for this agent on this machine.");
@@ -291,45 +291,13 @@ export class Worker {
       const spec = Object.fromEntries(["name", "harness", "repository", "folder", "ref", "model", "effort", "room", "terminal"].flatMap(key => {
         const value = (record.agent as unknown as Record<string, unknown>)[key]; return value === undefined ? [] : [[key, value]];
       }));
-      let resumeModelDefault: string | undefined;
-      if (record.agent.harness === "omp" && !record.agent.model && (requestedDefault || record.agent.state === "failed" && record.agent.error?.includes("OMP exited"))) {
-        const model = (await this.models.refresh("omp")).models.find(value => value.isDefault)?.id;
-        if (!model || requestedDefault && requestedDefault !== model) throw new Error("OMP did not expose a usable default model to the Sideband worker. Restart the worker from the same account and terminal where OMP works, or launch a replacement with an explicit model.");
-        await this.store!.metadata(id, { model });
-        spec.model = model; resumeModelDefault = model;
-      }
       await this.store!.desired(id, "running");
       try {
-        return await this.spawnRunner({ profile: this.options.profile, id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, recover: true, ...(resumeModelDefault ? { resumeModelDefault } : {}),
+        return await this.spawnRunner({ profile: this.options.profile, id, machineId: this.machine.id, machineName: this.machine.name, root: this.root, spec, recover: true,
           omp: this.executable("omp"), codex: this.executable("codex"), claude: this.executable("claude"), pi: this.executable("pi"), entry: this.options.entry });
       } catch (error) { await this.store!.desired(id, record.desired); throw error; }
     })().finally(() => { this.recovering.delete(id); });
     this.recovering.set(id, operation); return operation;
-  }
-  private async retire(id: string): Promise<object> {
-    const record = this.store!.get(id), lease = this.store!.registry.get<Lease>("lease", id);
-    if (!record) throw new Error("No saved session exists for this agent on this machine.");
-    if (record.agent.harness !== "omp" || record.agent.model || !["stopped", "failed"].includes(record.agent.state)) throw new Error("Only a stopped or failed OMP agent with no saved model can be repaired.");
-    if (!lease || !await leaseIsLive(lease)) return { retired: true };
-    const stamp = await processStamp(lease.pid);
-    if (!stamp || lease.started && stamp !== lease.started) throw new Error("The agent controller process could not be verified; stop it before retrying.");
-    if (process.platform === "win32") {
-      await runUpdateCommand("taskkill.exe", ["/pid", String(lease.pid), "/t", "/f"], { timeout: SHUTDOWN_TIMEOUT_MS, killTree: false }).catch(error => {
-        if (processAlive(lease.pid)) throw error;
-      });
-    } else {
-      try { process.kill(lease.pid, "SIGTERM"); } catch (error) { if (processAlive(lease.pid)) throw error; }
-    }
-    const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
-    while (processAlive(lease.pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
-    if (processAlive(lease.pid) && process.platform !== "win32") {
-      try { process.kill(lease.pid, "SIGKILL"); } catch (error) { if (processAlive(lease.pid)) throw error; }
-    }
-    if (processAlive(lease.pid)) throw new Error("The old agent controller did not stop.");
-    await this.store!.registry.change(() => {
-      if (JSON.stringify(this.store!.registry.get<Lease>("lease", id)) === JSON.stringify(lease)) this.store!.registry.remove("lease", id);
-    });
-    return { retired: true };
   }
   private async sharedWorkspace(groupId: string, spec: ReturnType<typeof launchSpec>): Promise<string> {
     const folder = spec.folder ? await existingFolder(spec.folder) : undefined;
@@ -497,16 +465,9 @@ export class Worker {
         try { await this.store!.metadata(id, { name }); } finally { this.savedActions--; this.inventoryVersion++; }
         await this.client.request("control.reply", { id: command.id, result: { renamed: true } }); this.scheduleInventory(true); return;
       }
-      if (command.method === "retire") {
+      if (["resume", "archive", "stop"].includes(command.method)) {
         const id = command.params.id;
         if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Object.keys(command.params).length !== 1) throw new Error("Invalid saved agent ID.");
-        await this.client.request("control.reply", { id: command.id, result: await this.retire(id) }); this.scheduleInventory(true); return;
-      }
-      if (["resume", "archive", "stop"].includes(command.method)) {
-        const id = command.params.id, modelDefault = command.params.modelDefault;
-        if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)
-          || modelDefault !== undefined && (command.method !== "resume" || typeof modelDefault !== "string" || !modelDefault || modelDefault.length > 256)
-          || Object.keys(command.params).some(key => !["id", ...(command.method === "resume" ? ["modelDefault"] : [])].includes(key))) throw new Error("Invalid saved agent ID.");
         this.savedActions++; this.inventoryVersion++;
         let result: object;
         try {
@@ -518,7 +479,7 @@ export class Worker {
             const info=JSON.parse(await dockerCommand(["container","inspect",name]))[0];
             if(info?.Config?.Labels?.["sideband.pair"]!==review.pairId||info?.Config?.Labels?.["sideband.machine"]!==this.machine.id)throw new Error("Docker review container ownership mismatch.");
             await dockerCommand(["stop","--time","30",name]);result={accepted:true};
-          }else result = command.method === "resume" ? await this.resume(id, modelDefault as string | undefined) : await this.store!.desired(id, command.method === "archive" ? "archived" : "stopped").then(() => ({ accepted: true }));
+          }else result = command.method === "resume" ? await this.resume(id) : await this.store!.desired(id, command.method === "archive" ? "archived" : "stopped").then(() => ({ accepted: true }));
         }
         finally { this.savedActions--; this.inventoryVersion++; }
         await this.client.request("control.reply", { id: command.id, result }); this.scheduleInventory(true); return;

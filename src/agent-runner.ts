@@ -16,7 +16,7 @@ import { ManagedClaude } from "./managed-claude.js";
 import { terminateTree } from "./process-tree.js";
 import { existingFolder } from "./worker-folders.js";
 
-export type RunnerConfig = { profile: ConnectionProfile; id: string; machineId: string; machineName: string; root: string; spec: unknown; workspace?: string; workspacePrepared?: boolean; awaitStartup?: boolean; resumeModelDefault?: string; omp: Executable; codex?: Executable; claude?: Executable; pi?: Executable; entry?: string; recover?: boolean };
+export type RunnerConfig = { profile: ConnectionProfile; id: string; machineId: string; machineName: string; root: string; spec: unknown; workspace?: string; workspacePrepared?: boolean; awaitStartup?: boolean; omp: Executable; codex?: Executable; claude?: Executable; pi?: Executable; entry?: string; recover?: boolean };
 export type AgentExecution = { prepare(): Promise<void>; harness(host: OmpHost): ManagedHarness; action(method: string): Promise<unknown>; cancel(): void };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : "Operation failed.").slice(0, 2048);
 
@@ -211,7 +211,6 @@ export class AgentRunner {
   private async restore(): Promise<void> {
     if (this.desired !== "running") { this.state("stopped"); await this.checkpoint(); return; }
     if (!this.workspaceReady) throw new Error("Workspace setup did not complete. Launch a new agent; the existing files were preserved.");
-    if (this.config.resumeModelDefault) this.record("state", `Resuming with OMP worker default model: ${this.config.resumeModelDefault}`);
     await this.startHarness(); if (this.desiredRoom) await this.changeRoom(this.desiredRoom);
     this.record("state", "Restored the saved harness session. Room messages sent while offline may have been missed.");
     // This is recovery context, never a replay of the original task or a room history.
