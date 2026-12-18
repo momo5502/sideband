@@ -43,7 +43,8 @@ test("shared environment launch sends one checkout to arbitrary independent agen
   const worker = new RoomClient(profile), machineId = randomUUID(), commands: ControlCommand[] = [];
   let page: Awaited<ReturnType<typeof browserPage>> | undefined;
   worker.onEvent((event, command: ControlCommand) => {
-    if (event !== "control.command" || command.method !== "launch_group") return;
+    if (event !== "control.command") return;
+    if (command.method !== "launch_group") { void worker.request("control.reply", { id: command.id, result: {} }); return; }
     commands.push(command); const agents = command.params.agents as { id: string; spec: { name: string } }[];
     const results = agents.map((agent, index) => commands.length === 1 && index === 1 ? { id: agent.id, error: "Synthetic Claude startup failure" } : { id: agent.id });
     void worker.request("control.reply", { id: command.id, result: { groupId: command.params.groupId, results } });
@@ -58,7 +59,7 @@ test("shared environment launch sends one checkout to arbitrary independent agen
     p.click("#add-shared-agent"); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 3);
     const third = [...p.doc.querySelectorAll<HTMLElement>('[aria-label^="Agent "]')].at(-1)!;
     p.fill(`#${third.querySelector("input[id^=group-name-]")!.id}`, "shared-codex");
-    p.submit("#agent-launch-form"); await until(() => commands.length === 1 && p.doc.querySelectorAll('[aria-label^="Agent "]').length === 1);
+    p.submit("#agent-launch-form"); await until(() => commands.length === 1); await until(() => p.doc.querySelectorAll('[aria-label^="Agent "]').length === 1);
     const first = commands[0]!, firstAgents = first.params.agents as { spec: Record<string, unknown> }[];
     assert.equal(firstAgents.length, 3); assert.ok(firstAgents.every(value => value.spec.repository === "https://example.org/shared.git" && value.spec.ref === "main"));
     assert.deepEqual(firstAgents.map(value => value.spec.name), ["shared-claude", "shared-omp", "shared-codex"]);

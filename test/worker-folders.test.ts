@@ -58,7 +58,11 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
     }
     const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", prompt: "GROUP ONE" }, { name: "group-two", harness: "omp" }] });
     assert.equal(grouped.failed.length, 0); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
-    await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); });
+    try { await until(async () => { const snapshot = await list(); return grouped.launched.every(agent => snapshot.agents.some(value => value.id === agent.id && value.state === "idle" && value.canResume)); }); }
+    catch (error) {
+      const snapshot = await list(), states = snapshot.agents.filter(agent => grouped.launched.some(value => value.id === agent.id)).map(agent => ({ id: agent.id, state: agent.state, canResume: agent.canResume, error: agent.error }));
+      throw new Error(`Grouped agents did not settle: ${JSON.stringify(states)}`, { cause: error });
+    }
     const groupedAgents = (await list()).agents.filter(agent => grouped.launched.some(value => value.id === agent.id));
     assert.deepEqual(groupedAgents.map(agent => agent.folder), [canonical, canonical]);
     await action(grouped.launched[0]!.id, "stop"); await until(async () => (await list()).agents.find(agent => agent.id === grouped.launched[0]!.id)?.state === "stopped");
