@@ -11,8 +11,9 @@ import { UpdateFleet } from "./update-fleet.js";
 import { discoveredSession } from "./plugin-presence.js";
 import {reviewProfileInput,profileTransportSafe,reviewProfilePatch,parseReviewProfileSettings} from "./review-profile.js";
 import {workflowText} from "./review-workflow.js";
+import {retiredDaybreakAlias} from "./reviewer-options.js";
 
-type Peer = { socket: WebSocket; kind: "worker" | "runner"; id: string; rename?: boolean };
+type Peer = { socket: WebSocket; kind: "worker" | "runner"; id: string; rename?: boolean; reviewModel?: boolean };
 type Pending = { socket: WebSocket; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout };
 type RoomAssignment = { agentId: string; machineId: string; roomId: string; name: string; active: boolean; generation: string };
 type OrchestrationHooks = {
@@ -163,7 +164,7 @@ export class OrchestrationServer {
         await this.store?.change(() => { if (agent.persistent) this.store!.put("agent", agent.id, this.agents.get(agent.id)); this.store!.put("owner", agent.id, identity.id); });
         if (!this.machines.has(agent.machineId)) this.machines.set(agent.machineId, { id: agent.machineId, name: agent.machineName, platform: "unknown", harnesses: [], online: false });
       }
-      this.changed(); return { registered: true, ...(kind === "worker" ? { capabilities: { models: true, folders: true, groupLaunch: true, pi: true, discovery: true, discoveryControl: true, rename: true, roomCredentials: true, dockerReviews: true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true,reviewMemory:true } } : { capabilities: { rename: true } }) };
+      this.changed(); return { registered: true, capabilities: { rename:true,reviewModel:true,...(kind==="worker"?{models:true,folders:true,groupLaunch:true,pi:true,discovery:true,discoveryControl:true,roomCredentials:true,dockerReviews:true,reviewSetup:true,reviewProfiles:true,reviewProfileEdit:true,reviewWildcards:true,reviewMemory:true}:{}) } };
     }
     if (method === "control.room_credential") {
       const peer = this.peers.get(socket);
@@ -194,10 +195,11 @@ export class OrchestrationServer {
     }
     if (method === "control.features") {
       const peer = this.peers.get(socket); if (browser || !peer) throw new Error("Only a registered native peer can report features.");
-      const args = fields(params, peer.kind === "runner" ? ["rename"] : ["folders", "groupLaunch", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards","reviewMemoryMiB"]);
+      const args = fields(params, peer.kind === "runner" ? ["rename","reviewModel"] : ["folders", "groupLaunch", "pi", "rename", "dockerReviews","reviewSetup","reviewProfiles","reviewProfileEdit","reviewWildcards","reviewMemoryMiB","reviewModel"]);
       if (!Object.values(args).length || Object.entries(args).some(([key,value]) => !["dockerReviews","reviewMemoryMiB"].includes(key)&&value !== true)) throw new Error("Invalid capability.");
       if(args.reviewMemoryMiB!==undefined&&(!Number.isInteger(args.reviewMemoryMiB)||Number(args.reviewMemoryMiB)<2048||Number(args.reviewMemoryMiB)>65536))throw new Error("Invalid reviewer memory ceiling.");
       if (args.rename) peer.rename = true;
+      if (args.reviewModel) peer.reviewModel = true;
       if (peer.kind === "worker") { const machine = this.machines.get(peer.id)!; if (args.folders) machine.folders = true; if (args.groupLaunch) machine.groupLaunch = true; if (args.rename) machine.rename = true; if (args.pi && !machine.harnesses.includes("pi")) machine.harnesses.push("pi");
         if(args.reviewSetup)machine.reviewSetup=true;if(args.reviewProfiles)machine.reviewProfiles=true;if(args.reviewProfileEdit)machine.reviewProfileEdit=true;if(args.reviewWildcards)machine.reviewWildcards=true;if(args.reviewMemoryMiB!==undefined)machine.reviewMemoryMiB=Number(args.reviewMemoryMiB);
         if(args.dockerReviews!==undefined){if(!Array.isArray(args.dockerReviews)||args.dockerReviews.length>8)throw new Error("Invalid Docker review profiles.");machine.dockerReviews=args.dockerReviews.map(row=>{const v=fields(row,["id","label","ready"]);if(typeof v.id!=="string"||!/^[a-zA-Z0-9_-]{1,64}$/.test(v.id)||v.ready!==undefined&&typeof v.ready!=="boolean")throw new Error("Invalid Docker profile ID or readiness.");return{id:v.id,label:text(v.label,"Docker profile label",100),...(v.ready!==undefined?{ready:v.ready as boolean}:{})};});if(new Set(machine.dockerReviews.map(profile=>profile.id)).size!==machine.dockerReviews.length)throw new Error("Duplicate Docker profile IDs.");}
@@ -483,12 +485,18 @@ export class OrchestrationServer {
       this.browsers.set(socket, id); if (this.agents.get(id)?.persistent && !this.online(this.runners.get(id))) return { events: [], first: 1, next: 1 }; return this.dispatch(this.runners.get(id), "logs", {});
     }
     if (method === "control.action") {
-      const args = fields(params, ["agentId", "action", "text", "room", "name"]), id = uuid(args.agentId);
+      const args = fields(params, ["agentId", "action", "text", "room", "name", "model"]), id = uuid(args.agentId);
       let action = text(args.action, "action", 32);
+      const agent = this.agents.get(id);
+      if (action === "resume_with_model") {
+        if (agent?.review?.role !== "secondary" || agent.harness !== "omp") throw new Error("Choose the OMP reviewer to change its model.");
+        const model=text(args.model,"model",256).trim();
+        if(!model||/[\x00-\x1f]/.test(model)||retiredDaybreakAlias(model))throw new Error("Choose a current OMP model selector.");
+        return this.reviewAction(agent,"resume",model);
+      }
       if (!["prompt", "interrupt", "stop", "resume", "room", "dispose", "archive", "rename"].includes(action)) throw new Error("Unknown agent action.");
       if (action === "prompt") text(args.text, "instructions", 16000);
       if (action === "room" && (typeof args.room !== "string" || args.room.length > 100)) throw new Error("Invalid room name.");
-      const agent = this.agents.get(id);
       if (!agent) {
         const external = this.external(id);
         if (external) {
@@ -564,14 +572,21 @@ export class OrchestrationServer {
     }
     throw new Error("Unknown orchestration operation.");
   }
-  private async reviewAction(agent:ManagedAgent,action:string):Promise<unknown>{
+  private async reviewAction(agent:ManagedAgent,action:string,model?:string):Promise<unknown>{
     const pair=[agent,this.agents.get(agent.review!.peerId)];
     if(pair.some(item=>!item||item.review?.pairId!==agent.review!.pairId||item.machineId!==agent.machineId))throw new Error("Both saved reviewer records are required for pair lifecycle controls.");
     const agents=pair as ManagedAgent[],wasArchived=agents.map(item=>!!item.archived);
     const live=agents.map(item=>this.runners.get(item.id)).find(peer=>this.online(peer)),worker=this.workers.get(agent.machineId);
     if(!live&&!this.online(worker))throw new Error("Bring the review machine online before changing this pair.");
     if(action==="resume"&&agents.some(item=>!item.canResume))throw new Error("Both reviewer sessions need completed workspace setup before resuming the pair.");
-    for(const item of agents)this.resuming.add(item.id);
+    if(model!==undefined){
+      if(agents.some(item=>!["stopped","failed"].includes(item.state)))throw new Error("Stop the review pair before changing its model.");
+      if(live&&!live.reviewModel)throw new Error("This pair is attached to an older controller. Archive the pair, then resume it with the new model. Its saved sessions and workspace will be kept.");
+      if(!live&&!worker?.reviewModel)throw new Error("Update the review worker before resuming with another model.");
+    }
+    const ids=agents.map(item=>item.id),unmarked=ids.filter(id=>!this.resuming.has(id));
+    if(action==="resume"&&unmarked.length!==ids.length)throw new Error("Another action is already changing this review pair.");
+    for(const id of unmarked)this.resuming.add(id);
     try{
       for(const item of agents){
         if(action==="resume"){
@@ -582,14 +597,16 @@ export class OrchestrationServer {
           if(action==="archive"){this.archived.add(item.id);Object.assign(item,{archived:true,state:"stopped",online:false});await this.store?.change(()=>{this.store!.put("removal",item.id,{kind:"archived",machineId:item.machineId});this.store!.put("agent",item.id,item);});}
         }
       }
-      this.changed();const result=await this.dispatch(live??worker,action,live?{}:{id:agent.id});this.changed();return result;
+      this.changed();
+      const result=await this.dispatch(live??worker,model===undefined?action:"resume_with_model",model!==undefined?{id:agent.id,model}:live?{}:{id:agent.id});
+      this.changed();return result;
     }catch(error){
       if(action==="resume")for(let index=0;index<agents.length;index++){
         const item=agents[index]!;await this.disableRoomAccess(item.id);
         if(wasArchived[index]&&!this.online(this.runners.get(item.id))){this.archived.add(item.id);Object.assign(item,{archived:true,online:false,state:"stopped"});await this.store?.change(()=>{this.store!.put("removal",item.id,{kind:"archived",machineId:item.machineId});this.store!.put("agent",item.id,item);});}
       }
       this.changed();throw error;
-    }finally{for(const item of agents)this.resuming.delete(item.id);}
+    }finally{for(const id of unmarked)this.resuming.delete(id);}
   }
   async roomRenamed(roomId: string, oldName: string, name: string): Promise<void> {
     const changed: ManagedAgent[] = [];

@@ -22,7 +22,10 @@ if(harness==="claude"){
   const project=join(process.env.CLAUDE_CONFIG_DIR,"projects",process.cwd().replace(/[^a-zA-Z0-9]/g,"-"));await mkdir(project,{recursive:true});await writeFile(join(project,session+".jsonl"),JSON.stringify({sessionId:session,type:"user",message:{content:"fixture"}})+"\n");
 }
 if(args.includes("--resume"))out(harness==="omp"?{type:"notice",message:"RESTORED "+await readFile(history,"utf8").catch(()=>"")}:{type:"assistant",message:{content:[{type:"text",text:"RESTORED "+await readFile(history,"utf8").catch(()=>"")}]}});
-if(harness==="omp")out({type:"ready"});
+if(harness==="omp"){
+  if(args.includes("--resume"))out({type:"notice",message:`RESUMED MODEL ${option("--model")}`});
+  out({type:"ready"});
+}
 async function roomSend(text){
   const mcp=JSON.parse(option("--mcp-config")),path=mcp.mcpServers.sideband_managed.args.at(-1),config=JSON.parse(await readFile(path,"utf8"));
   await new Promise((resolve,reject)=>{

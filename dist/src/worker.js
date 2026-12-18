@@ -97,6 +97,7 @@ export class Worker {
             this.reviewMemorySupport = false;
             const { dockerReviews: _reviews, ...baseMachine } = this.machine;
             let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
+            let reviewModel = false;
             try {
                 const response = await this.client.request("control.worker", { machine });
                 this.modelSupport = response.capabilities?.models === true;
@@ -113,6 +114,7 @@ export class Worker {
                 this.reviewProfileEdit = response.capabilities?.reviewProfileEdit === true;
                 this.reviewWildcards = response.capabilities?.reviewWildcards === true;
                 this.reviewMemorySupport = response.capabilities?.reviewMemory === true;
+                reviewModel = response.capabilities?.reviewModel === true;
             }
             catch (original) {
                 let error = original;
@@ -150,8 +152,8 @@ export class Worker {
             if (this.modelSupport)
                 for (const harness of this.machine.harnesses.filter(name => name !== "pi"))
                     void this.refreshModels(harness).catch(() => { });
-            if (this.folderSupport || this.groupLaunchSupport || this.piSupport || this.renameSupport || this.dockerSupport)
-                void this.client.request("control.features", { ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.reviewMemorySupport && this.reviewMemoryMiB ? { reviewMemoryMiB: this.reviewMemoryMiB } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.groupLaunchSupport ? { groupLaunch: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+            if (this.folderSupport || this.groupLaunchSupport || this.piSupport || this.renameSupport || this.dockerSupport || reviewModel)
+                void this.client.request("control.features", { ...(reviewModel ? { reviewModel: true } : {}), ...(this.dockerSupport ? { dockerReviews: this.reviewProfiles() } : {}), ...(this.reviewSetup ? { reviewSetup: true } : {}), ...(this.reviewProfileSupport ? { reviewProfiles: true } : {}), ...(this.reviewProfileEdit ? { reviewProfileEdit: true } : {}), ...(this.reviewWildcards ? { reviewWildcards: true } : {}), ...(this.reviewMemorySupport && this.reviewMemoryMiB ? { reviewMemoryMiB: this.reviewMemoryMiB } : {}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.groupLaunchSupport ? { groupLaunch: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
                     if (this.piSupport && this.machine.update)
                         await this.client.request("control.worker_update", { update: this.wireUpdate() });
                     if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi"))
@@ -697,15 +699,21 @@ export class Worker {
                 this.scheduleInventory(true);
                 return;
             }
-            if (["resume", "archive", "stop"].includes(command.method)) {
-                const id = command.params.id;
-                if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Object.keys(command.params).length !== 1)
+            if (["resume", "resume_with_model", "archive", "stop"].includes(command.method)) {
+                const { id, model } = command.params, changingModel = command.method === "resume_with_model";
+                if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Object.keys(command.params).length !== (changingModel ? 2 : 1))
                     throw new Error("Invalid saved agent ID.");
                 this.savedActions++;
                 this.inventoryVersion++;
                 let result;
                 try {
-                    if (command.method !== "resume" && this.store.get(id)?.agent.review) {
+                    if (changingModel) {
+                        const record = this.store.get(id);
+                        if (record?.agent.review?.role !== "secondary" || record.agent.harness !== "omp" || typeof model !== "string")
+                            throw new Error("Choose the OMP reviewer to change its model.");
+                        result = await this.resumeReview(record, model);
+                    }
+                    else if (command.method !== "resume" && this.store.get(id)?.agent.review) {
                         const review = this.store.get(id).agent.review, pair = this.store.registry.get("docker-review", review.pairId);
                         if (!pair)
                             throw new Error("Saved Docker review metadata is missing.");
@@ -771,12 +779,12 @@ export class Worker {
             await this.client.request("control.reply", { id: command.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." }).catch(() => { });
         }
     }
-    resumeReview(record) {
+    resumeReview(record, model) {
         if (this.reviewerBuild?.state.phase === "building")
             return Promise.reject(new Error("Wait for the reviewer image build before resuming a pair."));
         const pairId = record.agent.review.pairId, existing = this.recovering.get(pairId);
         if (existing)
-            return existing;
+            return model === undefined ? existing : Promise.reject(new Error("This review pair is already resuming."));
         const operation = (async () => {
             const saved = this.store.registry.get("docker-review", pairId);
             if (!saved || saved.agentIds.length !== 2)
@@ -796,7 +804,15 @@ export class Worker {
                 if (await this.store.live(item.agent.id))
                     throw new Error("This review pair's controller is still alive. Wait for it to reconnect.");
             }
-            const agents = records.map(item => ({ id: item.agent.id, spec: Object.fromEntries(["name", "harness", "repository", "model", "effort", "room", "review"].flatMap(key => { const value = item.agent[key]; return value === undefined ? [] : [[key, value]]; })) }));
+            const agents = [];
+            for (const { agent } of records) {
+                if (model !== undefined && agent.id === record.agent.id) {
+                    await this.store.metadata(agent.id, { model });
+                    agent.model = model;
+                }
+                const { name, harness, repository, model: savedModel, effort, room, review } = agent;
+                agents.push({ id: agent.id, spec: { name, harness, repository, model: savedModel, effort, room, review } });
+            }
             for (const item of records)
                 await this.store.desired(item.agent.id, "running");
             try {

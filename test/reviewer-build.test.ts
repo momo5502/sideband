@@ -18,8 +18,10 @@ test("reviewer build context contains only shipped assets and cancel before prep
   build.start(profile());assert.throws(()=>build.start(profile("another")),/already running/);const stopped=build.cancel();release();await stopped;assert.equal(build.state.phase,"cancelled");
  }finally{assert.ok(parent.startsWith(join(tmpdir(),"sideband-build-test-")));await rm(parent,{recursive:true,force:true});}
 });
-test("Daybreak Blue defaults use an available selector and never invent a fallback",()=>{
- assert.equal(daybreakModel([{id:"provider/daybreak-full",label:"Daybreak"},{id:"openai-codex/gpt-daybreak-blue-latest",label:"Daybreak Blue"}]),"openai-codex/gpt-daybreak-blue-latest");assert.equal(daybreakModel([{id:"other",label:"other"}]),undefined);
+test("Daybreak defaults use an available specific model, not a retired alias or a newer non-Daybreak model",()=>{
+ const other=[{id:"openai-codex/gpt-daybreak-blue-latest",label:"Retired alias"},{id:"openai-codex/gpt-6.2-sol",label:"GPT-6.2 Sol"}];
+ assert.equal(daybreakModel(other),undefined);
+ assert.equal(daybreakModel([...other,{id:"openai-codex/gpt-6-sol",label:"GPT-6 Sol"}]),"openai-codex/gpt-6-sol");
 });
 test("offline discovery forwards only provider/type metadata and refresh-independent placeholders",()=>{
  const original={version:1,credentials:[{provider:"openai-codex",credential:{type:"oauth",access:"must-not-forward-access",refresh:"must-not-forward-refresh",expires:0,accountId:"must-not-forward-account"}},{provider:"anthropic",credential:{type:"api_key",key:"must-not-forward-key"}}]};

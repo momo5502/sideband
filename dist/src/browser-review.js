@@ -1,6 +1,15 @@
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { useEffect, useRef, useState } from "react";
 import { Button, ErrorMessage, Field, Modal, Spinner } from "./browser-components.js";
+import { daybreakSelector, retiredDaybreakAlias } from "./reviewer-options.js";
+export function ReviewerModelDialog({ agent, store, close }) {
+    const retired = retiredDaybreakAlias(agent.model);
+    const [model, setModel] = useState(retired ? daybreakSelector : agent.model ?? ""), [busy, setBusy] = useState(false), [error, setError] = useState("");
+    const selector = model.trim(), invalid = !selector || retiredDaybreakAlias(selector);
+    return _jsx(Modal, { id: "review-model-dialog", open: true, onOpenChange: open => { if (!open && !busy)
+            close(); }, title: "Resume with a different OMP model", description: `This changes the model for ${agent.name} and resumes both saved sessions. The shared checkout and analysis files are kept.`, children: _jsxs("form", { onSubmit: event => { event.preventDefault(); if (busy || invalid)
+                return; setBusy(true); setError(""); void store.action(agent.id, "resume_with_model", { model: selector }).then(close, error => setError(String(error.message ?? error))).finally(() => setBusy(false)); }, children: [_jsx(Field, { label: "OMP model", htmlFor: "resume-review-model", hint: retired ? `${agent.model} was retired. Use ${daybreakSelector} with a Daybreak-enabled account.` : "Enter the exact OMP model selector, including its provider.", children: _jsx("input", { id: "resume-review-model", className: "input", value: model, onChange: event => setModel(event.target.value), maxLength: 256, required: true }) }), _jsx(ErrorMessage, { text: error }), _jsxs("div", { className: "form-actions", children: [_jsx(Button, { variant: "ghost", onClick: close, disabled: busy, children: "Cancel" }), _jsxs(Button, { id: "review-model-resume", variant: "primary", type: "submit", disabled: busy || invalid, children: [busy && _jsx(Spinner, {}), "Resume pair"] })] })] }) });
+}
 export function WorkflowInput({ value, onChange, id = "review-workflow" }) {
     const [error, setError] = useState("");
     const bytes = new TextEncoder().encode(value).length;

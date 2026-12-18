@@ -36,7 +36,7 @@ test("agents use external folders in place, share explicitly, recover sessions a
   const directory = await mkdtemp(join(tmpdir(), "sideband-existing-folder-")), root = join(directory, "agents"), folder = join(directory, "project & literal"), other = join(directory, "other"), fixture = join(directory, "omp.mjs");
   await mkdir(folder); await mkdir(other); await writeFile(join(folder, "keep.txt"), "original"); const mode = (await stat(folder)).mode;
   await writeFile(fixture, `import{createInterface}from'node:readline';import{mkdir,appendFile,readFile}from'node:fs/promises';import{existsSync}from'node:fs';import{join}from'node:path';
-if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}if(process.argv.includes('--no-session')){process.stderr.write('SIDEBAND_MODELS {"models":[{"provider":"openai-codex","id":"gpt-daybreak-blue-latest"}]}\\n');process.exit(0);}
+if(process.argv.includes('--version')){console.log('fixture');process.exit(0);}if(process.argv.includes('--no-session')){process.stderr.write('SIDEBAND_MODELS {"models":[{"provider":"openai-codex","id":"gpt-6-sol"}]}\\n');process.exit(0);}
 const args=process.argv,sessions=args[args.indexOf('--session-dir')+1],file=join(sessions,'history');await mkdir(sessions,{recursive:true});
 if(existsSync(join(process.cwd(),'require-model'))&&!args.includes('--model')){process.stderr.write('No default model selected.\\n');process.exit(1);}
 const out=v=>console.log(JSON.stringify(v));if(args.includes('--resume'))out({type:'notice',message:'RESTORED '+await readFile(file,'utf8')});out({type:'ready'});
@@ -61,7 +61,7 @@ let q=Promise.resolve();createInterface({input:process.stdin}).on('line',line=>{
       await action(id, "resume"); await until(async () => (await list()).agents.find(agent => agent.id === id)?.state === "idle");
     }
     await writeFile(join(folder, "require-model"), "");
-    const model = "openai-codex/gpt-daybreak-blue-latest";
+    const model = "openai-codex/gpt-6-sol";
     const grouped = await web.request<GroupLaunchResult>("control.launch_group", { machineId, folder, agents: [{ name: "group-one", harness: "omp", model, prompt: "GROUP ONE" }, { name: "group-two", harness: "omp", model }, { name: "group-bad", harness: "omp" }] });
     assert.equal(grouped.failed.length, 1); assert.equal(grouped.launched.length, 2); ids.push(...grouped.launched.map(agent => agent.id));
     assert.match(grouped.failed[0]!.error, /Choose an explicit model.*worker account.*provider credentials/);

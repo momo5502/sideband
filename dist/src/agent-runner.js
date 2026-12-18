@@ -102,8 +102,9 @@ export class AgentRunner {
                 try {
                     const response = await this.client.request("control.runner", { agent: this.wireAgent() });
                     this.renameSupport = !!response.capabilities?.rename;
-                    if (this.renameSupport)
-                        void this.client.request("control.features", { rename: true }).catch(() => { });
+                    const reviewModel = this.agent.review && response.capabilities?.reviewModel;
+                    if (this.renameSupport || reviewModel)
+                        await this.client.request("control.features", { ...(this.renameSupport ? { rename: true } : {}), ...(reviewModel ? { reviewModel: true } : {}) }).catch(() => { });
                 }
                 catch (error) {
                     if (!(error instanceof RoomError) || error.code !== "INVALID_ARGUMENT")
@@ -482,8 +483,8 @@ export class AgentRunner {
     async action(method, params) {
         if (this.closed)
             throw new Error("Runner is closed.");
-        if (this.execution && ["stop", "resume", "archive", "dispose"].includes(method))
-            return this.execution.action(method);
+        if (this.execution && ["stop", "resume", "resume_with_model", "archive", "dispose"].includes(method))
+            return this.execution.action(method, params);
         return this.localAction(method, params);
     }
     /** Shared-container lifecycle is coordinated by its host controller. */
@@ -554,6 +555,10 @@ export class AgentRunner {
                 this.desired = "running";
                 this.agent.archived = false;
                 await this.store?.desired(this.agent.id, "running");
+                if (typeof params.model === "string") {
+                    this.agent.model = params.model;
+                    await this.checkpoint();
+                }
                 await this.startHarness();
                 if (this.desiredRoom)
                     await this.changeRoom(this.desiredRoom);

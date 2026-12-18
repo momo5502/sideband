@@ -7,7 +7,8 @@ import { AgentDirectory, type AgentFilters, AgentDetails, AgentOutput, Discovere
 import { AgentActionDialog, RoomAgentActionDialog, RenameDialog, JoinRoom, Login, NewAgent, Settings } from "./browser-dialogs.js";
 import type { ManagedAgent } from "./orchestration-protocol.js";
 import {EditReviewProfile} from "./browser-review-profile.js";
-import {ReviewWorkflowEditor} from "./browser-review.js";
+import {ReviewerModelDialog,ReviewWorkflowEditor} from "./browser-review.js";
+import {retiredDaybreakAlias} from "./reviewer-options.js";
 
 function useMobile(query: string) {
   const [mobile, setMobile] = useState(() => window.matchMedia?.(query).matches ?? false);
@@ -18,7 +19,7 @@ export function App({ store }: { store: BrowserWorkspace }) {
   const state = useSyncExternalStore(store.subscribe, store.snapshot), mobile = useMobile("(max-width:700px)"), narrow = useMobile("(max-width:1100px)");
   const [navigation, setNavigation] = useState(false), [dialog, setDialog] = useState<"new" | "review" | "join" | "settings" | null>(null), [details, setDetails] = useState(false), [actionDialog, setActionDialog] = useState<"room" | "remove" | "rename" | null>(null), [actionBusy, setActionBusy] = useState(false), [actionError, setActionError] = useState("");
   const [roomRename, setRoomRename] = useState(false), [roomAgentsOpen, setRoomAgentsOpen] = useState(false), [actionNotice, setActionNotice] = useState("");
-  const [workflowOpen,setWorkflowOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false);
+  const [workflowOpen,setWorkflowOpen]=useState(false),[profileOpen,setProfileOpen]=useState(false),[reviewModelOpen,setReviewModelOpen]=useState(false);
   const [agentFilters, setAgentFilters] = useState<AgentFilters>({ search: "", machine: "", kind: "all", archivedOpen: false });
   const [launchTemplate, setLaunchTemplate] = useState<ManagedAgent | undefined>();
   const view = state.view, room = view.kind === "room" ? allRooms(state).find(room => room.id === view.id) : undefined, agent = view.kind === "agent" ? state.control.agents.find(agent => agent.id === view.id) : undefined;
@@ -35,7 +36,7 @@ export function App({ store }: { store: BrowserWorkspace }) {
   }, [store, state.serverUpdate?.build, state.serverUpdate?.automatic, state.connection, state.loading, actionBusy]);
   const mentionCount = Object.values(state.mentions).reduce((sum, count) => sum + count, 0);
   useEffect(() => { document.title = `${mentionCount ? `(${mentionCount}) ` : ""}${room?.name ?? agent?.name ?? (view.kind === "agents" ? "Agents" : "Sideband")}${room || agent || view.kind === "agents" ? " — Sideband" : ""}`; }, [room?.name, agent?.name, view.kind, mentionCount]);
-  useEffect(() => { setActionError(""); setActionNotice(""); setActionDialog(null); setRoomRename(false); setRoomAgentsOpen(false); setWorkflowOpen(false);setProfileOpen(false); setDetails(false); }, [view.kind, "id" in view ? view.id : ""]);
+  useEffect(() => { setActionError(""); setActionNotice(""); setActionDialog(null); setRoomRename(false); setRoomAgentsOpen(false); setWorkflowOpen(false);setProfileOpen(false);setReviewModelOpen(false); setDetails(false); }, [view.kind, "id" in view ? view.id : ""]);
   const openDialog = (value: "new" | "review" | "join" | "settings") => { setNavigation(false); setLaunchTemplate(undefined); setDialog(value); };
   const openAgent = (id: string) => { setDetails(false); void store.selectAgent(id).catch(() => {}); };
   if (state.connection === "off" || state.connection === "connecting") return <Login store={store} state={state} />;
@@ -47,6 +48,11 @@ export function App({ store }: { store: BrowserWorkspace }) {
   const roomAgents = room ? state.control.agents.filter(candidate => !candidate.external && !candidate.archived && !["stopped", "failed"].includes(candidate.state) &&
     (candidate.roomId === room.id || !candidate.roomId && candidate.room.toLowerCase() === room.name.toLowerCase())) : [];
   const recoverable = !!agent?.persistent && state.control.machines.some(machine => machine.id === agent.machineId && machine.online);
+  const reviewPeer = agent?.review && state.control.agents.find(item => item.id === agent.review!.peerId);
+  const ompReviewer = agent?.review?.role === "secondary" ? agent : reviewPeer;
+  const canChangeReviewModel = !!(agent && reviewPeer && ompReviewer &&
+    [agent,reviewPeer].every(item=>item.canResume && ["stopped","failed"].includes(item.state)) &&
+    (agent.online || reviewPeer.online || recoverable));
   const primary = agent && !agent.external ? agent.state === "busy" ? { action: "interrupt", label: "Interrupt", icon: <CirclePause size={14} /> } : ["stopped", "failed"].includes(agent.state) && agent.canResume !== false ? { action: "resume", label: agent.review?"Resume pair":"Resume", icon: <Play size={14} /> } : undefined : undefined;
   return <section id="app" className="app-shell">{!mobile && <div className="desktop-sidebar">{nav}</div>}
     {mobile && <Modal id="navigation-dialog" className="mobile-sheet" open={navigation} onOpenChange={setNavigation} title="Workspace navigation">{nav}</Modal>}
@@ -55,9 +61,13 @@ export function App({ store }: { store: BrowserWorkspace }) {
       <div className="min-w-0"><div className="pane-heading"><h1 id={room ? "room-title" : agent ? "agent-title" : view.kind === "agents" ? "agents-title" : "workspace-title"}>{room?.name ?? agent?.name ?? (view.kind === "agents" ? "Agents" : "Workspace")}</h1>{agent && <><Status state={agentStatus(agent)} label />{agent.external && <span className="badge">External</span>}</>}</div>
         <div className="pane-subtitle">{room ? `${state.members.length || room.members} participants · Shared room` : agent ? <>{agent.machineName} · {agent.external?.workspace ?? (agent.external ? "Started outside Sideband" : agent.folder ?? repositoryName(agent.repository))}{agent.ref ? ` @ ${agent.ref}` : ""}{agent.room && <button className="room-chip" onClick={() => { void store.openRoom(agent.room).catch(() => {}); }}><Hash size={10} /><span className="room-chip-label">{agent.room}</span></button>}</> : view.kind === "agents" ? `${state.control.agents.filter(agent => !agent.archived && agent.online).length} online · ${state.control.machines.filter(machine => machine.online).length} ${state.control.machines.filter(machine => machine.online).length === 1 ? "machine" : "machines"} connected` : "Your rooms and conversations"}</div></div></div>
       <div className="header-actions">{room && <><Button aria-label="Room members" title="Room members" variant="ghost" onClick={() => { setDetails(!details); void store.refreshMembers(); }}><Users size={16} /><span>{state.members.length || room.members}</span></Button><Menu label="Room actions"><MenuItem defer danger disabled={state.connection !== "on" || !roomAgents.length} onSelect={() => setRoomAgentsOpen(true)}><CircleStop size={14} />Stop room agents…</MenuItem><Dropdown.Separator className="dropdown-separator" /><MenuItem defer disabled={state.connection !== "on"} onSelect={() => setRoomRename(true)}><Pencil size={14} />Rename room</MenuItem><MenuItem onSelect={() => { void store.leaveRoom().catch(() => {}); }}><DoorOpen size={14} />Leave room</MenuItem></Menu></>}
-        {agent && <>{primary && <Button id={`agent-${primary.action}`} disabled={(!agent.online && !(primary.action === "resume" && recoverable)) || actionBusy || state.connection !== "on"} onClick={() => perform(primary.action)}>{actionBusy ? <Spinner size={14} /> : primary.icon}{primary.label}</Button>}
+        {agent && <>{primary && <Button id={`agent-${primary.action}`} disabled={(!agent.online && !(primary.action === "resume" && (recoverable || canChangeReviewModel))) || actionBusy || state.connection !== "on"} onClick={() => {
+          if (primary.action === "resume" && canChangeReviewModel && retiredDaybreakAlias(ompReviewer?.model)) setReviewModelOpen(true);
+          else perform(primary.action);
+        }}>{actionBusy ? <Spinner size={14} /> : primary.icon}{primary.label}</Button>}
           {agent.state === "failed" && agent.canResume === false && <Button disabled={state.connection !== "on"} onClick={() => { setLaunchTemplate({ ...agent, ...store.launchSpecs.get(agent.id) }); setDialog("new"); }}><Plus size={14} />Launch again…</Button>}
           {agent.review&&<Button id="review-workflow-open" variant="ghost" disabled={!state.control.machines.some(machine=>machine.id===agent.machineId&&machine.online&&machine.reviewSetup)} onClick={()=>setWorkflowOpen(true)}>Workflow</Button>}{agent.review&&<Button variant="ghost" onClick={()=>{void store.selectAgent(agent.review!.peerId);}}>Other reviewer</Button>}<Button variant="ghost" icon aria-label="Agent details" onClick={() => setDetails(!details)}><Info size={17} /></Button>{(!agent.external || agent.canRename) && <Menu label="Agent actions">{agent.review&&<MenuItem defer disabled={!state.control.machines.some(machine=>machine.id===agent.machineId&&machine.online&&machine.reviewProfileEdit)} onSelect={()=>setProfileOpen(true)}><Pencil size={14}/>Edit review profile…</MenuItem>}<MenuItem defer disabled={!agent.canRename || state.connection !== "on"} onSelect={() => setActionDialog("rename")}><Pencil size={14} />Rename agent</MenuItem>{!agent.external && <><MenuItem defer disabled={!!agent.review || !agent.online || state.connection !== "on"} onSelect={() => setActionDialog("room")}><Hash size={14} />Change room…</MenuItem>
+            {canChangeReviewModel && <MenuItem defer disabled={state.connection !== "on" || actionBusy} onSelect={()=>setReviewModelOpen(true)}><Pencil size={14}/>Resume with another OMP model…</MenuItem>}
             {!["stopped", "failed"].includes(agent.state) && <MenuItem disabled={!agent.online || actionBusy} onSelect={() => perform("stop")}><CircleStop size={14} />{agent.review?"Stop pair":"Stop agent"}</MenuItem>}
             <Dropdown.Separator className="dropdown-separator" /><MenuItem defer danger disabled={state.connection !== "on" || agent.archived} onSelect={() => setActionDialog("remove")}><Trash2 size={14} />{agent.review ? "Archive pair…" : agent.persistent ? "Archive agent…" : agent.online ? "Remove agent…" : "Forget agent…"}</MenuItem></>}</Menu>}</>}
         {!room && !agent && (view.kind === "agents" ? <div className="creation-actions"><Button id="reviewers-create" onClick={()=>openDialog("review")}><Plus size={14}/>New reviewer pair</Button><Button id="agents-create" onClick={() => openDialog("new")}><Plus size={14} />New agent</Button></div> : <Button onClick={() => openDialog("join")}><Hash size={14} /><span className="header-label">Join a room</span></Button>)}
@@ -83,6 +93,7 @@ export function App({ store }: { store: BrowserWorkspace }) {
       else { setActionError(""); setActionNotice(`Stopped ${stopped} agent${stopped === 1 ? "" : "s"} in #${room.name}.`); }
     }} />}
     {agent?.review&&workflowOpen&&<ReviewWorkflowEditor agent={agent} store={store} close={()=>setWorkflowOpen(false)}/>}
+    {ompReviewer&&reviewModelOpen&&<ReviewerModelDialog key={ompReviewer.id} agent={ompReviewer} store={store} close={()=>setReviewModelOpen(false)}/>}
     {agent?.review&&profileOpen&&state.control.machines.filter(machine=>machine.id===agent.machineId&&machine.online).map(machine=><EditReviewProfile key={machine.id} machine={machine} profileId={agent.review!.profile} store={store} close={()=>setProfileOpen(false)}/>)}
     {agent && actionDialog === "rename" && <RenameDialog agent={agent} store={store} close={() => setActionDialog(null)} />}
     {agent && actionDialog && actionDialog !== "rename" && <AgentActionDialog mode={actionDialog} agent={agent} state={state} store={store} close={() => setActionDialog(null)} />}

@@ -4,6 +4,18 @@ import type {BrowserWorkspace} from "./browser-workspace.js";
 import type {Machine,ManagedAgent} from "./orchestration-protocol.js";
 import type {ReviewWorkflow} from "./review-workflow.js";
 import type {ReviewBuild} from "./reviewer-build.js";
+import {daybreakSelector,retiredDaybreakAlias} from "./reviewer-options.js";
+
+export function ReviewerModelDialog({agent,store,close}:{agent:ManagedAgent;store:BrowserWorkspace;close():void}){
+ const retired=retiredDaybreakAlias(agent.model);
+ const [model,setModel]=useState(retired?daybreakSelector:agent.model??""),[busy,setBusy]=useState(false),[error,setError]=useState("");
+ const selector=model.trim(),invalid=!selector||retiredDaybreakAlias(selector);
+ return <Modal id="review-model-dialog" open onOpenChange={open=>{if(!open&&!busy)close();}} title="Resume with a different OMP model" description={`This changes the model for ${agent.name} and resumes both saved sessions. The shared checkout and analysis files are kept.`}>
+ <form onSubmit={event=>{event.preventDefault();if(busy||invalid)return;setBusy(true);setError("");void store.action(agent.id,"resume_with_model",{model:selector}).then(close,error=>setError(String(error.message??error))).finally(()=>setBusy(false));}}>
+ <Field label="OMP model" htmlFor="resume-review-model" hint={retired?`${agent.model} was retired. Use ${daybreakSelector} with a Daybreak-enabled account.`:"Enter the exact OMP model selector, including its provider."}><input id="resume-review-model" className="input" value={model} onChange={event=>setModel(event.target.value)} maxLength={256} required/></Field>
+ <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-model-resume" variant="primary" type="submit" disabled={busy||invalid}>{busy&&<Spinner/>}Resume pair</Button></div>
+ </form></Modal>;
+}
 
 export function WorkflowInput({value,onChange,id="review-workflow"}:{value:string;onChange(text:string):void;id?:string}){
  const [error,setError]=useState("");

@@ -10,7 +10,7 @@ import type { ManagedAgent, LaunchSpec, HarnessName, Machine, ModelCatalog, Fold
 import { Updates } from "./browser-updates.js";
 import {WorkflowInput,ReviewerBuildPanel} from "./browser-review.js";
 import {NewReviewProfile,EditReviewProfile} from "./browser-review-profile.js";
-import {daybreakModel} from "./reviewer-options.js";
+import {daybreakModel,daybreakSelector,retiredDaybreakAlias} from "./reviewer-options.js";
 
 function RoomPicker({ rooms, value, onChange, id, allowNone = true, disabled = false }: { rooms: Room[]; value: string; onChange(value: string): void; id: string; allowNone?: boolean; disabled?: boolean }) {
   const [creating, setCreating] = useState(false);
@@ -97,9 +97,9 @@ function NewReviewPair({state,store,close,individual,initial}:{state:WorkspaceSt
       <Field label="Repository" htmlFor="review-repository" hint="HTTPS URL. Only primary prepares and changes the shared checkout."><input id="review-repository" className="input" name="repository" type="url" required maxLength={2048} value={repository} onChange={event=>setRepository(event.target.value)} placeholder="https://github.com/owner/repository.git"/></Field>
       <Field label="Room" htmlFor="review-room"><RoomPicker id="review-room" rooms={allRooms(state)} value={room} onChange={setRoom} allowNone={false}/></Field>
       <WorkflowInput value={workflow} onChange={setWorkflow}/>
-      <div className="form-grid"><Field label="Claude model" htmlFor="review-primary-model" hint="opus follows the latest Opus available to your Claude Code account."><input id="review-primary-model" name="primaryModel" className="input" maxLength={256} value={primaryModel} onChange={event=>setPrimaryModel(event.target.value)} required/></Field><Field label="OMP model" htmlFor="review-secondary-model" hint={modelError||(!model&&models?"Daybreak Blue was not found. Choose an available model or enter its exact selector.":"Daybreak Blue is selected from this profile’s available catalog. You can override it.")}><input id="review-secondary-model" name="secondaryModel" className="input" maxLength={256} placeholder="provider/model" list="review-omp-models" value={model} onChange={event=>setModel(event.target.value)} required/><datalist id="review-omp-models">{models?.models.map(model=><option key={model.id} value={model.id}>{model.label}</option>)}</datalist></Field></div>
+      <div className="form-grid"><Field label="Claude model" htmlFor="review-primary-model" hint="opus follows the latest Opus available to your Claude Code account."><input id="review-primary-model" name="primaryModel" className="input" maxLength={256} value={primaryModel} onChange={event=>setPrimaryModel(event.target.value)} required/></Field><Field label="OMP model" htmlFor="review-secondary-model" hint={retiredDaybreakAlias(model.trim())?`This Daybreak alias was retired. Use ${daybreakSelector} if your account has access.`:modelError||`OMP uses Daybreak automatically with an eligible account and model, such as ${daybreakSelector}.`}><input id="review-secondary-model" name="secondaryModel" className="input" maxLength={256} placeholder="provider/model" list="review-omp-models" value={model} onChange={event=>setModel(event.target.value)} required/><datalist id="review-omp-models">{models?.models.filter(model=>!retiredDaybreakAlias(model.id)).map(model=><option key={model.id} value={model.id}>{model.label}</option>)}</datalist></Field></div>
       <Field label="Initial instructions (optional)" htmlFor="review-prompt"><textarea id="review-prompt" name="prompt" value={prompt} onChange={event=>setPrompt(event.target.value)} className="textarea" rows={3} maxLength={16000} placeholder="Leave empty to wait for messages in the review room."/></Field>
-      <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-launch" type="submit" variant="primary" disabled={busy||!selected?.reviewSetup||!chosen||!room.trim()||!workflow.trim()||new TextEncoder().encode(workflow).length>61440||!model.trim()||!ready}>{busy?<Spinner/>:<Plus size={15}/>}Launch review pair</Button></div>
+      <ErrorMessage text={error}/><div className="form-actions"><Button variant="ghost" onClick={close} disabled={busy}>Cancel</Button><Button id="review-launch" type="submit" variant="primary" disabled={busy||!selected?.reviewSetup||!chosen||!room.trim()||!workflow.trim()||new TextEncoder().encode(workflow).length>61440||!model.trim()||retiredDaybreakAlias(model.trim())||!ready}>{busy?<Spinner/>:<Plus size={15}/>}Launch review pair</Button></div>
     </form>
   </Modal>;
 }
@@ -148,7 +148,7 @@ function NewHostAgent({ state, store, close, initial, docker }: { state: Workspa
     setDrafts(current => current.map(draft => {
       if (!draft.autoModel || draft.model) return draft;
       const available = groupCatalogs[draft.harness]?.models ?? [];
-      const suggestion = available.find(model => model.isDefault)?.id ?? (draft.harness === "omp" ? daybreakModel(available) : "");
+      const suggestion = available.find(model => model.isDefault && (draft.harness !== "omp" || !retiredDaybreakAlias(model.id)))?.id ?? (draft.harness === "omp" ? daybreakModel(available) : "");
       return suggestion ? { ...draft, model: suggestion } : draft;
     }));
   }, [launchType, groupCatalogs]);

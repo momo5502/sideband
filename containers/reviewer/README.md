@@ -38,6 +38,20 @@ docker build -f containers/reviewer/Dockerfile --target public \
 The panel builds `ida-reviewer`; do not pass a license or credential as a build
 argument or context. The IDA license is never a build input.
 
+## OMP model and Daybreak
+
+Use a specific model such as `openai-codex/gpt-6-sol` rather than the retired
+`gpt-daybreak-blue-latest` and `gpt-daybreak-red-latest` aliases. OMP requests
+Daybreak automatically when the review profile's account and selected model
+are eligible.
+
+To change the OMP model of an existing pair, stop the pair and choose
+**Agent actions → Resume with another OMP model…** from either reviewer.
+This keeps both sessions, the shared checkout and analysis files. If the pair
+still has a retired alias saved, **Resume pair** opens the same chooser.
+If the pair still has an older controller after a worker update, archive the
+pair first, then resume it from **Archived agents** with the replacement model.
+
 ## Create or edit a review profile
 
 Choose **New reviewer pair → Run on → Create review profile**. Supply:

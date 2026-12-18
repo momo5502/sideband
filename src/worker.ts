@@ -92,7 +92,8 @@ export class Worker {
       this.dockerSupport = false;this.reviewSetup=false;this.reviewProfileSupport=false;this.reviewProfileEdit=false;this.reviewWildcards=false;this.reviewMemorySupport=false;
       const {dockerReviews:_reviews,...baseMachine}=this.machine;
       let machine = { ...baseMachine, harnesses: this.machine.harnesses.filter(name => name !== "pi"), ...(this.machine.update ? { update: this.wireUpdate() } : {}) };
-      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; groupLaunch?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean;reviewProfileEdit?:boolean;reviewWildcards?:boolean;reviewMemory?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.groupLaunchSupport = response.capabilities?.groupLaunch === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true;this.reviewProfileEdit=response.capabilities?.reviewProfileEdit===true;this.reviewWildcards=response.capabilities?.reviewWildcards===true;this.reviewMemorySupport=response.capabilities?.reviewMemory===true; }
+      let reviewModel=false;
+      try { const response = await this.client.request<{ capabilities?: { models?: boolean; folders?: boolean; groupLaunch?: boolean; pi?: boolean; discovery?: boolean; discoveryControl?: boolean; rename?: boolean; roomCredentials?: boolean; dockerReviews?: boolean;reviewSetup?:boolean;reviewProfiles?:boolean;reviewProfileEdit?:boolean;reviewWildcards?:boolean;reviewMemory?:boolean;reviewModel?:boolean } }>("control.worker", { machine }); this.modelSupport = response.capabilities?.models === true; this.folderSupport = response.capabilities?.folders === true; this.groupLaunchSupport = response.capabilities?.groupLaunch === true; this.piSupport = response.capabilities?.pi === true; this.discoverySupport = response.capabilities?.discovery === true; this.discoveryControl = response.capabilities?.discoveryControl === true; this.renameSupport = response.capabilities?.rename === true; this.roomCredentialSupport = response.capabilities?.roomCredentials === true; this.dockerSupport=response.capabilities?.dockerReviews===true;this.reviewSetup=response.capabilities?.reviewSetup===true;this.reviewProfileSupport=response.capabilities?.reviewProfiles===true;this.reviewProfileEdit=response.capabilities?.reviewProfileEdit===true;this.reviewWildcards=response.capabilities?.reviewWildcards===true;this.reviewMemorySupport=response.capabilities?.reviewMemory===true;reviewModel=response.capabilities?.reviewModel===true; }
       catch (original) {
         let error = original;
         if (error instanceof RoomError && /Invalid harness list/.test(error.message)) {
@@ -114,7 +115,7 @@ export class Worker {
       this.discover();
       // Optional capabilities are never sent to an older server or awaited by registration.
       if (this.modelSupport) for (const harness of this.machine.harnesses.filter(name => name !== "pi") as HarnessName[]) void this.refreshModels(harness).catch(() => {});
-      if (this.folderSupport || this.groupLaunchSupport || this.piSupport || this.renameSupport || this.dockerSupport) void this.client.request("control.features", { ...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}),...(this.reviewProfileEdit?{reviewProfileEdit:true}:{}),...(this.reviewWildcards?{reviewWildcards:true}:{}),...(this.reviewMemorySupport&&this.reviewMemoryMiB?{reviewMemoryMiB:this.reviewMemoryMiB}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.groupLaunchSupport ? { groupLaunch: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
+      if (this.folderSupport || this.groupLaunchSupport || this.piSupport || this.renameSupport || this.dockerSupport || reviewModel) void this.client.request("control.features", { ...(reviewModel?{reviewModel:true}:{}),...(this.dockerSupport?{dockerReviews:this.reviewProfiles()}:{}),...(this.reviewSetup?{reviewSetup:true}:{}),...(this.reviewProfileSupport?{reviewProfiles:true}:{}),...(this.reviewProfileEdit?{reviewProfileEdit:true}:{}),...(this.reviewWildcards?{reviewWildcards:true}:{}),...(this.reviewMemorySupport&&this.reviewMemoryMiB?{reviewMemoryMiB:this.reviewMemoryMiB}:{}), ...(this.renameSupport ? { rename: true } : {}), ...(this.folderSupport ? { folders: true } : {}), ...(this.groupLaunchSupport ? { groupLaunch: true } : {}), ...(this.piSupport && this.machine.harnesses.includes("pi") ? { pi: true } : {}) }).then(async () => {
         if (this.piSupport && this.machine.update) await this.client.request("control.worker_update", { update: this.wireUpdate() });
         if (this.modelSupport && this.piSupport && this.machine.harnesses.includes("pi")) await this.refreshModels("pi");
       }).catch(() => {});
@@ -465,13 +466,17 @@ export class Worker {
         try { await this.store!.metadata(id, { name }); } finally { this.savedActions--; this.inventoryVersion++; }
         await this.client.request("control.reply", { id: command.id, result: { renamed: true } }); this.scheduleInventory(true); return;
       }
-      if (["resume", "archive", "stop"].includes(command.method)) {
-        const id = command.params.id;
-        if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Object.keys(command.params).length !== 1) throw new Error("Invalid saved agent ID.");
+      if (["resume", "resume_with_model", "archive", "stop"].includes(command.method)) {
+        const {id,model}=command.params,changingModel=command.method==="resume_with_model";
+        if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id) || Object.keys(command.params).length !== (changingModel?2:1)) throw new Error("Invalid saved agent ID.");
         this.savedActions++; this.inventoryVersion++;
         let result: object;
         try {
-          if(command.method!=="resume"&&this.store!.get(id)?.agent.review){
+          if(changingModel){
+            const record=this.store!.get(id);
+            if(record?.agent.review?.role!=="secondary"||record.agent.harness!=="omp"||typeof model!=="string")throw new Error("Choose the OMP reviewer to change its model.");
+            result=await this.resumeReview(record,model);
+          }else if(command.method!=="resume"&&this.store!.get(id)?.agent.review){
             const review=this.store!.get(id)!.agent.review!,pair=this.store!.registry.get<SavedDockerPair>("docker-review",review.pairId);
             if(!pair)throw new Error("Saved Docker review metadata is missing.");
             for(const agentId of pair.agentIds)await this.store!.desired(agentId,command.method==="archive"?"archived":"stopped");
@@ -510,9 +515,10 @@ export class Worker {
       await this.client.request("control.reply", { id: command.id, result: await launched });
     } catch (error) { await this.client.request("control.reply", { id: command.id, error: error instanceof Error ? error.message.slice(0, 2048) : "Launch failed." }).catch(() => {}); }
   }
-  private resumeReview(record:SavedAgent):Promise<object>{
+  private resumeReview(record:SavedAgent,model?:string):Promise<object>{
     if(this.reviewerBuild?.state.phase==="building")return Promise.reject(new Error("Wait for the reviewer image build before resuming a pair."));
-    const pairId=record.agent.review!.pairId,existing=this.recovering.get(pairId);if(existing)return existing;
+    const pairId=record.agent.review!.pairId,existing=this.recovering.get(pairId);
+    if(existing)return model===undefined?existing:Promise.reject(new Error("This review pair is already resuming."));
     const operation=(async()=>{
       const saved=this.store!.registry.get<SavedDockerPair>("docker-review",pairId);
       if(!saved||saved.agentIds.length!==2)throw new Error("Docker review recovery metadata is missing; existing volumes were preserved.");
@@ -523,7 +529,15 @@ export class Worker {
         if(item.desired==="archived"){const deadline=Date.now()+STARTUP_TIMEOUT_MS;while(await this.store!.live(item.agent.id)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,250));}
         if(await this.store!.live(item.agent.id))throw new Error("This review pair's controller is still alive. Wait for it to reconnect.");
       }
-      const agents=(records as SavedAgent[]).map(item=>({id:item.agent.id,spec:Object.fromEntries(["name","harness","repository","model","effort","room","review"].flatMap(key=>{const value=(item.agent as any)[key];return value===undefined?[]:[[key,value]];}))}));
+      const agents=[];
+      for(const {agent} of records as SavedAgent[]){
+        if(model!==undefined&&agent.id===record.agent.id){
+          await this.store!.metadata(agent.id,{model});
+          agent.model=model;
+        }
+        const {name,harness,repository,model:savedModel,effort,room,review}=agent;
+        agents.push({id:agent.id,spec:{name,harness,repository,model:savedModel,effort,room,review}});
+      }
       for(const item of records as SavedAgent[])await this.store!.desired(item.agent.id,"running");
       try{return await this.spawnReview({profile:this.options.profile,root:this.root,machineId:this.machine.id,machineName:this.machine.name,pairId,ownerId:saved.ownerId,agents,dockerProfile:profile,entry:this.options.entry,recover:true});}
       catch(error){for(const item of records as SavedAgent[])await this.store!.desired(item.agent.id,item.desired);throw error;}

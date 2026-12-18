@@ -17,7 +17,7 @@ import { terminateTree } from "./process-tree.js";
 import { existingFolder } from "./worker-folders.js";
 
 export type RunnerConfig = { profile: ConnectionProfile; id: string; machineId: string; machineName: string; root: string; spec: unknown; workspace?: string; workspacePrepared?: boolean; awaitStartup?: boolean; omp: Executable; codex?: Executable; claude?: Executable; pi?: Executable; entry?: string; recover?: boolean };
-export type AgentExecution = { prepare(): Promise<void>; harness(host: OmpHost): ManagedHarness; action(method: string): Promise<unknown>; cancel(): void };
+export type AgentExecution = { prepare(): Promise<void>; harness(host: OmpHost): ManagedHarness; action(method: string, params: Record<string, unknown>): Promise<unknown>; cancel(): void };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : "Operation failed.").slice(0, 2048);
 
 /** Independent of the worker: owns the harness, room identity, and bounded output. */
@@ -81,7 +81,12 @@ export class AgentRunner {
       this.legacyServer = false; this.renameSupport = false; this.agent.name = this.client.identity.name!;
       if (this.client.room) { this.agent.room = this.desiredRoom = this.client.room.name; this.agent.roomId = this.client.room.id; }
       try {
-        try { const response = await this.client.request<{ capabilities?: { rename?: boolean } }>("control.runner", { agent: this.wireAgent() }); this.renameSupport = !!response.capabilities?.rename; if (this.renameSupport) void this.client.request("control.features", { rename: true }).catch(() => {}); }
+        try {
+          const response = await this.client.request<{ capabilities?: { rename?: boolean; reviewModel?: boolean } }>("control.runner", { agent: this.wireAgent() });
+          this.renameSupport = !!response.capabilities?.rename;
+          const reviewModel = this.agent.review && response.capabilities?.reviewModel;
+          if (this.renameSupport || reviewModel) await this.client.request("control.features", { ...(this.renameSupport?{rename:true}:{}), ...(reviewModel?{reviewModel:true}:{}) }).catch(() => {});
+        }
         catch (error) {
           if (!(error instanceof RoomError) || error.code !== "INVALID_ARGUMENT") throw error;
           if (this.agent.folder || this.agent.sharedWorkspace) throw new Error("This server must be updated before using agents in existing or shared folders.");
@@ -324,7 +329,7 @@ export class AgentRunner {
   }
   private async action(method: string, params: Record<string, unknown>): Promise<unknown> {
     if (this.closed) throw new Error("Runner is closed.");
-    if (this.execution && ["stop", "resume", "archive", "dispose"].includes(method)) return this.execution.action(method);
+    if (this.execution && ["stop", "resume", "resume_with_model", "archive", "dispose"].includes(method)) return this.execution.action(method, params);
     return this.localAction(method, params);
   }
   /** Shared-container lifecycle is coordinated by its host controller. */
@@ -357,6 +362,10 @@ export class AgentRunner {
         if (!["stopped", "failed"].includes(this.agent.state) || !this.workspaceReady) throw new Error("This agent cannot be resumed.");
         if (this.driver) await this.driver.stop();
         this.stopRequested = false; this.desired = "running"; this.agent.archived = false; await this.store?.desired(this.agent.id, "running");
+        if (typeof params.model === "string") {
+          this.agent.model = params.model;
+          await this.checkpoint();
+        }
         await this.startHarness(); if (this.desiredRoom) await this.changeRoom(this.desiredRoom); return { resumed: true };
       }
       case "archive": {

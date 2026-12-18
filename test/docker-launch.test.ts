@@ -26,7 +26,7 @@ test("reviewer model discovery imports synthetic auth and queries the native cat
   const profile=dockerProfile({id:"fixture",image,ompAuthFile:file,claudeTokenFile:join(directory,"must-not-be-read")});
   const catalog=await reviewerModels(resolve("dist/src/cli.js"),profile,new AbortController().signal);
   assert.ok(catalog.models.length>0);assert.ok(catalog.models.some(model=>model.id.startsWith("anthropic/")));
-  assert.equal(daybreakModel(catalog.models),"openai-codex/gpt-daybreak-blue-latest");
+  assert.equal(daybreakModel(catalog.models),"openai-codex/gpt-6-sol");
  }finally{assert.ok(directory.startsWith(join(tmpdir(),"sideband-review-models-")));await rm(directory,{recursive:true,force:true});}
 });
 async function until(check:()=>boolean|Promise<boolean>){const deadline=Date.now()+testTimeout(60000);while(!await check()){if(Date.now()>deadline)throw new Error("Docker review lifecycle did not settle.");await new Promise(resolve=>setTimeout(resolve,50));}}
@@ -45,11 +45,13 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
   const received:string[]=[];peer.onMessage(message=>received.push(message.text));
   let worker:Worker|undefined,store:AgentStore|undefined,pairId="",primaryId="",secondaryId="",profileId="";
   const list=()=>web.request<ControlSnapshot>("control.list"),action=(id:string,action:string,text?:string)=>web.request("control.action",{agentId:id,action,...(text?{text}:{})});
+  const changeModel=(model:string,id=secondaryId)=>web.request("control.action",{agentId:id,action:"resume_with_model",model});
+  const sawModel=async(model:string)=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.kind==="notice"&&event.text.includes(JSON.stringify(`RESUMED MODEL ${model}`)));
   const startWorker=async()=>{worker=new Worker({profile,entry:resolve("dist/src/cli.js"),root,dockerProfiles:profiles,omp:{command:"sideband-not-installed"},claude:{command:"sideband-not-installed"},codex:{command:"sideband-not-installed"},pi:{command:"sideband-not-installed"}});await worker.start();await until(async()=>!!(await list()).machines[0]?.dockerReviews?.length);};
   try{
     await web.connect();await peer.connect();await peer.joinRoom("review");
     store=await AgentStore.open(root,profile);profileId=(await createReviewProfile(root,store.registry,{label:"Offline test",claudeToken:"fake-claude-token",ompAuth:JSON.stringify({version:1,credentials:[{provider:"openai-codex",credential:{type:"api_key",key:"fake-key"}}]}),idaInstallerPath:join(directory,"ida-pro_95_x64linux.run"),idaLicense:'{"license":"fake-test-license"}',memoryMiB:2048,cpus:2},fixtureImage,[])).id;await store.close();store=undefined;await startWorker();
-    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:profileId,name:"review",repository:"https://github.com/example/repo.git",room:"review",workflow:"operator workflow one"});
+    const result=await web.request<{pairId:string;primaryId:string;secondaryId:string}>("control.launch_review",{machineId:worker!.machine.id,profile:profileId,name:"review",repository:"https://github.com/example/repo.git",room:"review",workflow:"operator workflow one",primaryModel:"opus",secondaryModel:"openai-codex/gpt-daybreak-blue-latest"});
     ({pairId,primaryId,secondaryId}=result);
     await until(async()=>{const agents=(await list()).agents;const failed=agents.find(agent=>agent.state==="failed");if(failed)throw new Error(failed.error);return agents.length===2&&agents.every(agent=>agent.state==="idle");});
     const [container]=JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]));
@@ -71,9 +73,13 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     await web.request("control.review_profile_settings",{machineId:worker!.machine.id,profileId,version:1,patch:{primaryGithubToken:"fake-edited-github-token",memoryMiB:2048,cpus:1,domains:updatedDomains}});
     assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].HostConfig.Memory,2048*1024*1024,"editing a profile does not change a running container");
     for(const id of [primaryId,secondaryId])assert.equal((await web.request<OutputSnapshot>("control.watch",{agentId:id})).events.some(event=>event.text===`Docker HTTPS proxy allowlist: ${updatedDomains.join(", ")}`),false,"running proxies retain their original domain policy");
+    await assert.rejects(changeModel("openai-codex/gpt-6-sol"),/Stop the review pair/);
     await action(primaryId,"stop");await until(async()=>(await list()).agents.every(agent=>agent.state==="stopped"));
     assert.equal(JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]))[0].State.Running,false);
-    await action(secondaryId,"resume");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
+    await assert.rejects(changeModel("openai-codex/gpt-6-sol",primaryId),/Choose the OMP reviewer/);
+    await assert.rejects(changeModel("openai-codex/gpt-daybreak-red-latest"),/current OMP model/);
+    await changeModel("openai-codex/gpt-6-sol");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
+    await until(()=>sawModel("openai-codex/gpt-6-sol"));
     for(const id of [primaryId,secondaryId])await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:id})).events.some(event=>event.text===`Docker HTTPS proxy allowlist: ${updatedDomains.join(", ")}`));
     const [resumed]=JSON.parse(await dockerCommand(["inspect",reviewContainer(pairId)]));assert.equal(resumed.Image,container.Image);assert.equal(resumed.HostConfig.Memory,2048*1024*1024);assert.equal(resumed.HostConfig.NanoCpus,1e9);
     assert.equal((await dockerCommand(["exec",reviewContainer(pairId),"node","-e","const fs=require('node:fs');console.log(['claude','omp'].every(h=>fs.readFileSync('/tmp/fixture-github-'+h,'utf8')==='true')); "])).trim(),"true","both harnesses receive the rotated primary token after resume");
@@ -81,8 +87,11 @@ test("Docker reviewer pair uses room-only tools, one workspace, no network/host 
     assert.deepEqual({memory:reset.memory,instructions:reset.instructions,ompSettings:reset.ompSettings,autoMemory:reset.autoMemory,cache:reset.cache,settings:reset.settings,meta:reset.meta},{memory:false,instructions:false,ompSettings:false,autoMemory:false,cache:0,settings:0,meta:0});assert.ok(!reset.git.includes("malicious"));assert.ok(!reset.module.includes("malicious"));
     await action(primaryId,"prompt","after resume");await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:primaryId})).events.some(event=>event.text.includes("SHARED original after resume")));
     await action(secondaryId,"archive");store=await AgentStore.open(root,profile);await until(async()=>!await store!.live(primaryId)&&!await store!.live(secondaryId));
-    await worker!.close();await startWorker();await web.request("control.review_workflow",{agentId:secondaryId,version:2,text:"operator workflow three"});await action(primaryId,"resume");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
-    await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.text.includes("RESTORED")));
+    assert.equal(store.get(secondaryId)?.agent.model,"openai-codex/gpt-6-sol");
+    await worker!.close();await startWorker();await web.request("control.review_workflow",{agentId:secondaryId,version:2,text:"operator workflow three"});await changeModel("openai-codex/gpt-6-luna");await until(async()=>(await list()).agents.every(agent=>agent.state==="idle"));
+    await until(()=>sawModel("openai-codex/gpt-6-luna"));
+    assert.equal(store.get(secondaryId)?.agent.model,"openai-codex/gpt-6-luna");assert.equal(store.get(primaryId)?.agent.model,"opus");
+    await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:secondaryId})).events.some(event=>event.kind==="notice"&&event.text.includes("RESTORED ")&&event.text.includes("announce")));
     await until(async()=>(await web.request<OutputSnapshot>("control.watch",{agentId:primaryId})).events.some(event=>event.text.includes("operator workflow three")));
     await action(secondaryId,"prompt","escape");await until(async()=>(await list()).agents.every(agent=>agent.state==="failed"));
     assert.equal((await list()).agents.length,2,"a forged control-plane tool cannot launch another agent");

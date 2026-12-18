@@ -37,17 +37,25 @@ export async function runDockerReviewRunner():Promise<void>{
     const instructions=()=>document().text;
     const buildGuard=async()=>{const active=store.registry.get<{owner:string}>("meta","review-build-active"),worker=store.registry.get<Lease>("meta","worker-lease");if(active&&worker?.owner===active.owner&&await leaseIsLive(worker))throw new Error("Wait for the reviewer image build before resuming this pair.");};
     // Both keys exist before preparation starts, so every harness receives the same verified role map.
-    const groupAction=(method:string):Promise<unknown>=>{
+    const groupAction=(method:string,params:Record<string,unknown>):Promise<unknown>=>{
       const task=action.then(async()=>{
         acting=true;
         try{
-        if(method==="resume"){
+        let change:{id:string;model:string}|undefined;
+        if(method==="resume_with_model"){
+          const target=runners.find(runner=>runner.agent.id===params.id&&runner.agent.review?.role==="secondary");
+          if(!target||typeof params.model!=="string")throw new Error("Choose the OMP reviewer to change its model.");
+          if(runners.some(({agent})=>!agent.canResume||!["stopped","failed"].includes(agent.state)))throw new Error("Stop the review pair before changing its model.");
+          change={id:target.agent.id,model:params.model};
+        }
+        const lifecycle=method==="resume_with_model"?"resume":method==="dispose"?"archive":method;
+        if(lifecycle==="resume"){
           await buildGuard();
           const current=store.registry.get<unknown>("docker-profile",profile.id);
           if(current)Object.assign(profile,dockerProfile(current));
         }
-        if(method!=="resume"){cancel();await session!.stop();}
-        const results=await Promise.allSettled(runners.map(runner=>runner.localAction(method==="dispose"?"archive":method)));
+        if(lifecycle!=="resume"){cancel();await session!.stop();}
+        const results=await Promise.allSettled(runners.map(runner=>runner.localAction(lifecycle,change?.id===runner.agent.id?{model:change.model}:undefined)));
         const failed=results.find(result=>result.status==="rejected");if(failed?.status==="rejected")throw failed.reason;
         if(method==="archive"||method==="dispose")setTimeout(()=>void close(),250);
         return{pairId:config.pairId,accepted:true};
