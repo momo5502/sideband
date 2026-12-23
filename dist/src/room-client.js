@@ -92,7 +92,7 @@ export class RoomClient {
         const socket = new WebSocket(this.endpoint, {
             // This isn't unverified TLS: the exact SHA-256 certificate pin is verified below,
             // before any password, public identity or message is sent.
-            rejectUnauthorized: false, ...{ servername: NATIVE_TLS_SERVERNAME }, handshakeTimeout: HANDSHAKE_TIMEOUT_MS, maxPayload: 1024 * 1024, perMessageDeflate: false, followRedirects: false,
+            rejectUnauthorized: false, ...{ servername: NATIVE_TLS_SERVERNAME }, maxPayload: 1024 * 1024, perMessageDeflate: false, followRedirects: false,
             // Explicitly bypass Node's global proxy agent when NO_PROXY (or no proxy) selects direct access.
             agent,
         });
@@ -201,6 +201,13 @@ export class RoomClient {
             this.state = "reconnecting";
             this.scheduleReconnect();
         });
+        // ws's socket timeout starts after agent handoff. Bound CONNECT and tunneled
+        // TLS as part of the same deadline as the WebSocket upgrade.
+        const handshakeTimer = setTimeout(() => {
+            fatal ??= new Error(proxy ? "Connection through the configured HTTP proxy timed out." : "Room server WebSocket handshake timed out.");
+            socket.terminate();
+        }, this.options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS);
+        handshakeTimer.unref();
         try {
             await new Promise((resolve, reject) => {
                 socket.once("open", () => pinned ? resolve() : reject(fatal ?? new Error("Server pin was not verified.")));
@@ -211,7 +218,7 @@ export class RoomClient {
                         : `Cannot connect to the room server${code}.`));
                 });
                 socket.once("close", () => reject(fatal ?? new Error("Room server closed the connection.")));
-            });
+            }).finally(() => clearTimeout(handshakeTimer));
             assertCurrent();
             const { challenge } = await this.request("hello", { publicKey: this.identity.publicKey, ...(this.identity.name ? { name: this.identity.name } : {}) });
             if (typeof challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(challenge))

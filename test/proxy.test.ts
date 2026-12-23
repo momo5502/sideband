@@ -172,6 +172,21 @@ for (const stall of ["connect", "tls"] as const) test(`cancelling in the ${stall
   } finally { await client.close(); await tunnel.close(); await server.close(); }
 });
 
+for (const stall of ["connect", "tls"] as const) test(`a stalled ${stall === "tls" ? "tunneled TLS handshake" : "CONNECT exchange"} times out and releases the proxy socket`, { timeout: testTimeout(3000) }, async () => {
+  let tunnelData = false;
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0 });
+  const tunnel = await proxy(server.port, { stall, onTunnelData: () => { tunnelData = true; } });
+  const client = new RoomClient({ server: `127.0.0.1:${server.port}`, password: server.password }, undefined, {
+    proxyEnv: { HTTPS_PROXY: tunnel.url }, handshakeTimeoutMs: testTimeout(250),
+  });
+  try {
+    await assert.rejects(client.connect(), /configured HTTP proxy timed out/);
+    assert.equal(tunnel.requests.length, 1);
+    if (stall === "tls") assert.equal(tunnelData, true);
+    await until(() => tunnel.sockets.size === 0);
+  } finally { await client.close(); await tunnel.close(); await server.close(); }
+});
+
 test("terminal login uses inherited proxy environment without saving proxy credentials", async () => {
   const directory = await mkdtemp(join(tmpdir(), "sideband-proxy-login-"));
   const server = await RoomServer.start({ host: "127.0.0.1", port: 0 }); const tunnel = await proxy(server.port);
