@@ -1,5 +1,27 @@
 import { HttpsProxyAgent } from "https-proxy-agent";
+import { TLSSocket } from "node:tls";
 import { RoomError } from "./room-protocol.js";
+class RoomProxyAgent extends HttpsProxyAgent {
+    async connect(...args) {
+        const socket = await super.connect(...args);
+        if (!args[1].secureEndpoint || !(socket instanceof TLSSocket))
+            return socket;
+        // Node can mistake pending handshake records for HTTP data on a socket it
+        // receives too early (nodejs/node#68144). Hand over only after TLS is ready.
+        // The proxy socket already owns the request's AbortSignal. Keep listening
+        // until the tunneled socket reports that abort as an error or close.
+        await new Promise((resolve, reject) => {
+            const closed = () => failed(new Error("Proxy tunnel closed before the TLS handshake completed."));
+            const ready = () => { cleanup(); resolve(); };
+            const failed = (error) => { cleanup(); socket.destroy(); reject(error); };
+            const cleanup = () => {
+                socket.off("error", failed).off("close", closed).off("secureConnect", ready);
+            };
+            socket.once("error", failed).once("close", closed).once("secureConnect", ready);
+        });
+        return socket;
+    }
+}
 const envValue = (env, name) => (env[name.toLowerCase()] || env[name.toUpperCase()] || "").trim();
 function bypassProxy(target, entries) {
     const hostname = target.hostname.toLowerCase();
@@ -48,6 +70,6 @@ export function roomProxyAgent(proxy, signal) {
     // Keep credentials out of the agent's debug URL. The header is for CONNECT only.
     address.username = "";
     address.password = "";
-    return new HttpsProxyAgent(address, { signal, ...(auth ? { headers: { "Proxy-Authorization": `Basic ${auth}` } } : {}) });
+    return new RoomProxyAgent(address, { signal, ...(auth ? { headers: { "Proxy-Authorization": `Basic ${auth}` } } : {}) });
 }
 //# sourceMappingURL=room-proxy.js.map

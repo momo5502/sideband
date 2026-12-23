@@ -36,7 +36,7 @@ async function withEnv<T>(env: NodeJS.ProcessEnv, action: () => Promise<T>): Pro
 }
 
 /** A real CONNECT proxy. It deliberately resolves the destination on the proxy side. */
-async function proxy(upstreamPort: number, options: { authorization?: string; status?: number; stall?: boolean; secure?: boolean } = {}) {
+async function proxy(upstreamPort: number, options: { authorization?: string; status?: number; stall?: "connect" | "tls"; onTunnelData?: () => void; secure?: boolean } = {}) {
   const tls = options.secure ? await generate([{ name: "commonName", value: "127.0.0.1" }], {
     keyType: "ec", curve: "P-256", algorithm: "sha256", extensions: [{ name: "subjectAltName", altNames: [{ type: 7, ip: "127.0.0.1" }] }],
   }) : undefined;
@@ -47,9 +47,14 @@ async function proxy(upstreamPort: number, options: { authorization?: string; st
   server.on("connect", (req, client, head) => {
     requests.push({ target: req.url ?? "", authorization: req.headers["proxy-authorization"] });
     client.once("end", () => client.destroy());
-    if (options.stall) { client.resume(); return; }
+    if (options.stall === "connect") { client.resume(); return; }
     const status = options.authorization && req.headers["proxy-authorization"] !== options.authorization ? 407 : options.status;
     if (status) { client.end(`HTTP/1.1 ${status} Proxy refused\r\nContent-Length: 0\r\n\r\n`); return; }
+    if (options.stall === "tls") {
+      client.once("data", () => options.onTunnelData?.());
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      return;
+    }
     const upstream = connect({ host: "127.0.0.1", port: upstreamPort }); track(upstream);
     client.once("close", () => upstream.destroy()); upstream.once("close", () => client.destroy());
     upstream.once("error", () => client.destroy());
@@ -154,12 +159,15 @@ test("tunneling cannot bypass the pinned server certificate or send credentials 
   }
 });
 
-test("cancelling an unfinished CONNECT destroys the pending proxy socket", async () => {
-  const server = await RoomServer.start({ host: "127.0.0.1", port: 0 }); const tunnel = await proxy(server.port, { stall: true });
+for (const stall of ["connect", "tls"] as const) test(`cancelling in the ${stall === "tls" ? "tunneled TLS handshake" : "CONNECT exchange"} destroys the proxy socket`, async () => {
+  let tunnelData = false;
+  const server = await RoomServer.start({ host: "127.0.0.1", port: 0 });
+  const tunnel = await proxy(server.port, { stall, onTunnelData: () => { tunnelData = true; } });
   const client = new RoomClient({ server: `127.0.0.1:${server.port}`, password: server.password }, undefined, { proxyEnv: { HTTPS_PROXY: tunnel.url } });
   try {
     const connecting = assert.rejects(client.connect());
-    await until(() => tunnel.requests.length === 1); await client.close(); await connecting;
+    await until(() => stall === "tls" ? tunnelData : tunnel.requests.length === 1);
+    await client.close(); await connecting;
     await until(() => tunnel.sockets.size === 0);
   } finally { await client.close(); await tunnel.close(); await server.close(); }
 });

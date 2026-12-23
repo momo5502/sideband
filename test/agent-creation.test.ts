@@ -28,6 +28,9 @@ for (const mobile of [false, true]) test(`${mobile ? "mobile" : "desktop"} creat
       await worker.connect(); await worker.request("control.worker", { machine: { id, name, platform: "test", terminal: "window", harnesses } }); await worker.request("control.features", { folders: true });
     }
     page = await browserPage(server, { mobile }); const p = page; await p.login(); await p.navigation(); p.click("#new-agent"); await until(() => !!p.doc.querySelector("#new-agent-dialog"));
+    await until(() => [...p.get<HTMLSelectElement>("#agent-machine").options].some(option => option.value === secondId));
+    assert.equal(p.get<HTMLSelectElement>("#agent-machine").value, "");
+    p.fill("#agent-machine", firstId);
     await until(() => p.get<HTMLSelectElement>("#agent-machine").value === firstId);
     const before = (a: string, b: string) => assert.ok(p.get(a).compareDocumentPosition(p.get(b)) & p.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
     before("#agent-machine", "#agent-harness"); before("#agent-harness", "#agent-workspace"); before("#agent-workspace", "#agent-name");
